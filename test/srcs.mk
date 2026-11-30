@@ -49,6 +49,7 @@ TEST_SRCS	+= test_mos.cpp
 TEST_SLOW_SRCS	+= main.cpp
 TEST_SLOW_SRCS	+= util.cpp
 TEST_SLOW_SRCS  += test_network_quality_handler.cpp
+TEST_SLOW_SRCS  += test_stats_close.cpp
 
 # Conditional tests
 ifeq ($(AVS_OS),android)
