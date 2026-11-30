@@ -27,13 +27,17 @@
  *                     (delete pf->netStatsCb, then pf->peerConn = NULL)
  *
  * sftloader runs wcall in WCALL_MODE_DIRECT with a mediamgr, so its
- * incoming handler runs on the mediamgr thread. It answers there and
- * starts its hang-up timer there, so wcall_end, ecall_close and
- * peerflow_close run on the mediamgr thread. The callee's peerflow was
+ * incoming handler used to run on the mediamgr thread. It answers there
+ * and starts its hang-up timer there, so wcall_end, ecall_close and
+ * peerflow_close ran on the mediamgr thread. The callee's peerflow was
  * allocated by wcall_recv_msg on the main thread, so timer_stats (and
  * GetStats(pf->netStatsCb)) runs on the main thread. If GetStats reaches
  * the webrtc thread between Close() and the release of the
  * PeerConnection, the stats are delivered to the deleted callback.
+ *
+ * The incoming handler now runs on the main thread in WCALL_MODE_DIRECT
+ * too, and the test checks that the hang-up does. A stats request can
+ * still be in flight on the webrtc thread when the call ends.
  *
  * The window: timer_stats is already running when peerflow_close calls
  * tmr_cancel, so it isn't stopped and goes on to GetStats(netStatsCb).
@@ -100,13 +104,13 @@ struct Pair {
 	Peer caller;
 	Peer callee;
 	struct tmr tmr_next;        /* main thread */
-	struct tmr tmr_end;         /* the thread the callee answered on */
+	struct tmr tmr_end;         /* main thread */
 	int round = 0;              /* main thread */
 	int estabs = 0;             /* main thread */
 	int idx = 0;
 	std::atomic<uint64_t> t_alloc{0}; /* callee's stats timer started */
 	std::atomic<bool> started{false};
-	std::atomic<int> off_main_ends{0};
+	std::atomic<int> main_ends{0};
 };
 
 struct ScCtx {
@@ -194,14 +198,14 @@ static void end_timeout(void *arg)
 {
 	Pair *pair = (Pair *)arg;
 
-	if (!pthread_equal(pthread_self(), pair->ctx->main_tid))
-		pair->off_main_ends++;
+	if (pthread_equal(pthread_self(), pair->ctx->main_tid))
+		pair->main_ends++;
 
 	wcall_end(pair->callee.wuser, pair->convid);
 }
 
-/* With a mediamgr, on the mediamgr thread. Like sftloader: answer, and
- * start the hang-up timer, on this thread. */
+/* Marshalled from the mediamgr thread to the main thread. Like
+ * sftloader: answer, and start the hang-up timer, on this thread. */
 static void incoming_handler(const char *convid, uint32_t msg_time,
 			     const char *userid, const char *clientid,
 			     int video_call, int should_ring, int conv_type,
@@ -465,9 +469,9 @@ TEST_F(StatsClose, end_call_while_stats_pending)
 	for (Pair *pair : ctx.pairs) {
 		EXPECT_EQ(ctx.rounds, pair->round) << pair->convid;
 		EXPECT_EQ(ctx.rounds, pair->estabs) << pair->convid;
-		/* Otherwise the hang-up didn't come from another thread,
-		 * and this doesn't test what sftloader does */
-		EXPECT_EQ(ctx.rounds, pair->off_main_ends.load())
+		/* The incoming handler, and so the hang-up, must run on
+		 * the main thread, not the mediamgr thread */
+		EXPECT_EQ(ctx.rounds, pair->main_ends.load())
 			<< pair->convid;
 		delete pair;
 	}

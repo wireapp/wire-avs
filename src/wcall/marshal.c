@@ -680,7 +680,7 @@ int wcall_marshal_alloc(struct wcall_marshal **wmp)
 }
 
 
-static int md_enqueue(struct mq_data *md)
+static int md_push(struct mq_data *md, bool async)
 {
 	struct wcall_marshal *wm = NULL;
 	int err = 0;
@@ -709,7 +709,7 @@ static int md_enqueue(struct mq_data *md)
 	list_append(&wm->mdl, &md->le, md);
 	lock_rel(wm->lock);
 
-	if (WCALL_MODE_MARSHAL == wcall_get_mode()) {
+	if (async || WCALL_MODE_MARSHAL == wcall_get_mode()) {
 		err = mqueue_push(wm->mq, md->event, md);
 		if (err)
 			goto out;
@@ -720,8 +720,21 @@ static int md_enqueue(struct mq_data *md)
 
  out:
 	return err;
-	
-	
+}
+
+
+static int md_enqueue(struct mq_data *md)
+{
+	return md_push(md, false);
+}
+
+
+/* For events raised on the mediamgr thread: always hand them to the
+ * wcall thread, also in WCALL_MODE_DIRECT.
+ */
+static int md_enqueue_async(struct mq_data *md)
+{
+	return md_push(md, true);
 }
 
 
@@ -1183,7 +1196,7 @@ void wcall_mcat_changed(struct calling_instance *inst,
 
 	info("wcall_mcat_changed: inst=%p state=%d\n", inst, (int)state);
 	
-	err = md_enqueue(md);
+	err = md_enqueue_async(md);
 	if (err)
 		mem_deref(md);
 }
@@ -1200,7 +1213,7 @@ void wcall_audio_route_changed(	struct calling_instance *inst,
 
 	md->u.route_changed.new_route = new_route;
 
-	err = md_enqueue(md);
+	err = md_enqueue_async(md);
 	if (err)
 		mem_deref(md);
 }
@@ -1259,7 +1272,7 @@ void wcall_invoke_incoming_handler(const char *convid,
 	if (err)
 		goto out;
 
-	err = md_enqueue(md);
+	err = md_enqueue_async(md);
 	if (err)
 		goto out;
 
