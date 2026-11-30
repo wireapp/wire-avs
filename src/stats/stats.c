@@ -265,7 +265,7 @@ struct stats_obj {
 struct stats_last_bytes {
 	struct le le;
 	char *id;
-	uint64_t bytes_sent;
+	uint64_t bytes;
 	double timestamp;
 	char *user_id, *client_id;
 	int packets_received, packets_lost;
@@ -1143,8 +1143,8 @@ static int read_rx_media(struct avs_stats *stats, struct stats_obj *obj)
 			uint64_t elapsed = normalize_timestamp_to_ms(current->timestamp) -
 				normalize_timestamp_to_ms(previous->timestamp);
 			if (elapsed && previous->has_bytes && current->has_bytes &&
-			    current->bytes_received >= previous->bytes_sent)
-				track->media.bitrate = (current->bytes_received - previous->bytes_sent) * 8000.0 / elapsed;
+			    current->bytes_received >= previous->bytes)
+				track->media.bitrate = (current->bytes_received - previous->bytes) * 8000.0 / elapsed;
 			if (previous->has_lost && current->has_packets && current->has_lost) {
 				double received = (double)current->packets_received - previous->packets_received;
 				double lost = (double)current->packets_lost - previous->packets_lost;
@@ -1152,7 +1152,7 @@ static int read_rx_media(struct avs_stats *stats, struct stats_obj *obj)
 					track->media.loss = lost * 100.0 / (received + lost);
 			}
 		}
-		last->bytes_sent = current->bytes_received;
+		last->bytes = current->bytes_received;
 		last->has_bytes = current->has_bytes;
 		last->has_lost = current->has_packets && current->has_lost;
 		last->packets_received = current->packets_received;
@@ -1192,10 +1192,10 @@ static void read_tx_media(struct avs_stats *stats, struct stats_obj *obj,
 			}
 		}
 		if (previous && current->has_bytes_sent &&
-		    current->bytes_sent >= previous->bytes_sent &&
+		    current->bytes_sent >= previous->bytes &&
 		    normalize_timestamp_to_ms(current->timestamp) >
 		    normalize_timestamp_to_ms(previous->timestamp)) {
-			bitrate += (current->bytes_sent - previous->bytes_sent) * 8000.0 /
+			bitrate += (current->bytes_sent - previous->bytes) * 8000.0 /
 				(normalize_timestamp_to_ms(current->timestamp) -
 				 normalize_timestamp_to_ms(previous->timestamp));
 		}
@@ -1286,7 +1286,7 @@ static int update_report(struct avs_stats *stats, const char *report_json)
 			mem_deref(last);
 			goto out;
 		}
-		last->bytes_sent = current->bytes_sent;
+		last->bytes = current->bytes_sent;
 		last->timestamp = current->timestamp;
 		list_append(&stats->last_bytes, &last->le, last);
 	}
