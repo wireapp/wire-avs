@@ -53,5 +53,14 @@ export interface TrackSource {
   clientId: string | null;
 }
 
+/**
+ * In SFT conferences, received audio tracks are forwarding slots shared by
+ * speakers. userId/clientId identifies the most recently reported sender on
+ * the slot and may change between samples; source notifications are throttled.
+ * Metrics describe the slot's RTP stream, not the user's individual network
+ * path. When a source change is observed, bitrate and loss are -1 until a new
+ * comparable sample is available. Jitter remains the slot's current value.
+ * Do not interpret these values as per-participant audio quality.
+ */
 export interface ReceivedAudioMetrics extends TrackSource, AudioMetrics {}
 export interface ReceivedVideoMetrics extends TrackSource, VideoMetrics {}
