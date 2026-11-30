@@ -68,6 +68,22 @@ bool operator==(const stats_report& lhs, const stats_report& rhs) {
 
 const auto zero_report = stats_report {};
 
+TEST(StatsReport, InitialValuesAreUnavailable) {
+	stats_report report;
+	stats_report_init(&report);
+	EXPECT_EQ(nullptr, report.rx_tracks);
+	EXPECT_FALSE(report.rtt.candidate_pair_valid);
+	EXPECT_DOUBLE_EQ(-1, report.tx_audio.bitrate);
+	EXPECT_DOUBLE_EQ(-1, report.tx_audio.jitter);
+	EXPECT_DOUBLE_EQ(-1, report.tx_audio.loss);
+	EXPECT_DOUBLE_EQ(-1, report.tx_video.bitrate);
+	EXPECT_DOUBLE_EQ(-1, report.tx_video.jitter);
+	EXPECT_DOUBLE_EQ(-1, report.tx_video.loss);
+	EXPECT_DOUBLE_EQ(-1, report.tx_video.fps);
+	EXPECT_EQ(0, report.tx_video.width);
+	EXPECT_EQ(0, report.tx_video.height);
+}
+
 TEST(StatsRttValidity, MissingMeasurementIsNotZeroRtt) {
 	avs_stats *stats = nullptr;
 	ASSERT_EQ(0, stats_alloc(&stats, ICALL_CONV_TYPE_ONEONONE, nullptr));

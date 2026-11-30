@@ -129,6 +129,8 @@ struct stats_report {
 };
 
 int stats_alloc(struct avs_stats **statsp, enum icall_conv_type conv_type, void *arg);
+/* Initialize a fresh report. Release any owned snapshot before reuse. */
+void stats_report_init(struct stats_report *report);
 int stats_update(struct avs_stats *stats, const char *report_json);
 /* Scalar report only, rx_tracks is NULL; no release required. */
 int stats_get_report(struct avs_stats *stats, struct stats_report *report);

@@ -1033,10 +1033,12 @@ static void noconn_handler(void *arg)
 {
 	struct egcall *egcall = arg;
 
-	struct stats_report stats = {
-		.loss_percentages.direction.rx = ICALL_NETWORK_PROBLEM,
-		.loss_percentages.direction.tx = ICALL_NETWORK_PROBLEM,
-	};
+	struct stats_report stats;
+	stats_report_init(&stats);
+	/* Legacy quality-handler sentinel, not packet loss: wcall converts
+	 * 200 to NETWORK_PROBLEM and resets these fields before JSON output. */
+	stats.loss_percentages.direction.rx = ICALL_NETWORK_PROBLEM;
+	stats.loss_percentages.direction.tx = ICALL_NETWORK_PROBLEM;
 
 	ICALL_CALL_CB(egcall->icall, qualityh,
 		      &egcall->icall,

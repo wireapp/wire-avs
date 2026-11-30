@@ -1760,7 +1760,8 @@ static void channel_estab_handler(struct iflow *iflow, void *arg)
 		&ecall->icall, ecall->userid_peer, ecall->clientid_peer,
 		ecall->update, ecall->icall.arg);
 
-	struct stats_report stats = { 0 };
+	struct stats_report stats;
+	stats_report_init(&stats);
 
 	ICALL_CALL_CB(ecall->icall, qualityh,
 		      &ecall->icall, 
@@ -3259,10 +3260,12 @@ int ecall_restart(struct ecall *ecall,
 		goto out;
 	}
 
-	struct stats_report stats = {
-		.loss_percentages.direction.rx = ICALL_RECONNECTING,
-		.loss_percentages.direction.tx = ICALL_RECONNECTING,
-	};
+	struct stats_report stats;
+	stats_report_init(&stats);
+	/* Legacy quality-handler sentinel, not packet loss: wcall converts
+	 * 201 to RECONNECTING and resets these fields before JSON output. */
+	stats.loss_percentages.direction.rx = ICALL_RECONNECTING;
+	stats.loss_percentages.direction.tx = ICALL_RECONNECTING;
 
 	if (notify) {
 		ecall->metrics.m.reconnects_attempted++;

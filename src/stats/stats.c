@@ -294,8 +294,12 @@ struct avs_stats {
 	void *arg;
 };
 
-static void reset_tx(struct stats_report *report)
+void stats_report_init(struct stats_report *report)
 {
+	if (!report)
+		return;
+	memset(report, 0, sizeof(*report));
+	report->mos_estimate = -1;
 	report->tx_audio.bitrate = report->tx_audio.jitter =
 		report->tx_audio.loss = report->tx_audio.fps = -1;
 	report->tx_video.bitrate = report->tx_video.jitter =
@@ -660,8 +664,7 @@ int stats_alloc(struct avs_stats **statsp, enum icall_conv_type conv_type, void 
 		return err;
 	} 
 
-	memset(&stats->report, 0, sizeof(stats->report));
-	reset_tx(&stats->report);
+	stats_report_init(&stats->report);
 	memset(&stats->last_packets, 0, sizeof(stats->last_packets));
 	stats->last_timestamp_in_ms = 0;
 
@@ -1228,8 +1231,7 @@ static int update_report(struct avs_stats *stats, const char *report_json)
 	if (!stats || !stats->ema || !report_json)
 		return EINVAL;
 
-	memset(&stats->report, 0, sizeof(stats->report));
-	reset_tx(&stats->report);
+	stats_report_init(&stats->report);
 
 	struct stats_obj stats_obj = {.audio_source = LIST_INIT,
 							.inbound_rtp = LIST_INIT,
