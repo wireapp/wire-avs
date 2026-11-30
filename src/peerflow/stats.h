@@ -20,6 +20,7 @@
 #ifndef STATS_H
 #define STATS_H
 
+#include "api/make_ref_counted.h"
 #include "api/stats/rtc_stats_collector_callback.h"
 #include "api/stats/rtcstats_objects.h"
 
@@ -57,6 +58,11 @@ private:
 	struct peerflow *pf_;
 };
 
+/* Reference counted: create with webrtc::make_ref_counted. webrtc keeps
+ * a reference while a GetStats request is pending, which can outlive the
+ * peerflow; setActive(false) before the peerflow goes away stops it from
+ * touching the stats.
+ */
 class NetStatsCallback : public webrtc::RTCStatsCollectorCallback
 {
 public:
@@ -93,14 +99,6 @@ public:
 		}
 		lock_rel(lock_);
 	}
-
-	void AddRef() const {
-	}
-
-	virtual webrtc::RefCountReleaseStatus Release() const {
-		return webrtc::RefCountReleaseStatus::kDroppedLastRef;
-	}
-	
 
 private:
 	struct peerflow* pf_;
