@@ -1946,11 +1946,11 @@ static void icall_quality_handler(struct icall *icall,
 		return;
 	}
 
-	info(APITAG "wcall(%p): calling netqh:%p %s.%s quality: %s\n",
+	info(APITAG "wcall(%p): calling netqh:%p %s.%s quality: %d\n",
 				  wcall, inst->quality.netqh,
 				  anon_id(userid_anon, userid),
 				  anon_client(clientid_anon, clientid),
-				  quality_info);
+				  quality);
 
 	info(APITAG "wcall(%p): Packets per sec {audio: {tx: %d, rx: %d}, audio lost: {tx: %d, rx: %d} "
 				"video: {tx: %d, rx: %d}, video lost: {tx: %d, rx: %d}}\n",

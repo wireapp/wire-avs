@@ -1307,8 +1307,7 @@ static int update_report(struct avs_stats *stats, const char *report_json)
 	list_flush(&stats_obj.transport);
 
 	if (err) {
-		warning("stats_update: parsing json failed: %s\n",
-			report_json);
+		warning("stats_update: processing report failed: %m\n", err);
 	}
 	
 	return err;
