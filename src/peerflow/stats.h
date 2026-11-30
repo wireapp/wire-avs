@@ -31,6 +31,8 @@
 
 namespace wire {
 
+/* Reference counted: create with webrtc::make_ref_counted, it is deleted
+ * once the stats are delivered */
 class CallStatsCallback : public webrtc::RTCStatsCollectorCallback
 {
 public:
@@ -47,13 +49,6 @@ public:
 		const webrtc::scoped_refptr<const webrtc::RTCStatsReport>& report)
 	{
 		info("peerflow(%p): stats: %s\n", pf_, report->ToJson().c_str());
-	}
-
-	void AddRef() const {
-	}
-
-	virtual webrtc::RefCountReleaseStatus Release() const {
-		return webrtc::RefCountReleaseStatus::kDroppedLastRef;
 	}
 
 private:

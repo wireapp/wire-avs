@@ -1888,8 +1888,10 @@ public:
 
 		case webrtc::PeerConnectionInterface::PeerConnectionState::kClosed:
 		{
-			wire::CallStatsCallback *cb = new wire::CallStatsCallback(pf_);
-                        pf_->peerConn->GetStats(cb);
+			webrtc::scoped_refptr<wire::CallStatsCallback> cb =
+				webrtc::make_ref_counted<wire::CallStatsCallback>(pf_);
+
+			pf_->peerConn->GetStats(cb.get());
 				
 			send_close(pf_, 0);
 		}
