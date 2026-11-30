@@ -735,6 +735,21 @@ onmessage = async (event) => {
 };
 `
 
+function assignVideoTrack(pc: PeerConnection, user: UserInfo, trackId: string) {
+  for (const key of Object.keys(pc.users)) {
+    const other = pc.users[key];
+    if (other !== user && (other.video_track_id === trackId ||
+        (other.userid === user.userid && other.clientid === user.clientid))) {
+      other.video_track_id = '0';
+      other.frame_width = other.frame_height = 0;
+    }
+  }
+  if (user.video_track_id !== trackId) {
+    user.frame_width = user.frame_height = 0;
+  }
+  user.video_track_id = trackId;
+}
+
 function callStreamHandler(pc: PeerConnection,
                            userid: string,
                            clientid: string,
@@ -766,7 +781,7 @@ function callStreamHandler(pc: PeerConnection,
         pc_log(LOG_LEVEL_INFO, `vsh: id:${track.id} looking for: ${track_id}`);
         if (track.id === track_id) {
             if (uinfo) {
-                uinfo.video_track_id = track_id
+                assignVideoTrack(pc, uinfo, track_id);
             }
           let stream = new MediaStream([trans.receiver.track]);
           if (videoStreamHandler) {
@@ -786,7 +801,7 @@ function callStreamHandler(pc: PeerConnection,
 
         if (track.id === label) {
           if (uinfo) {
-              uinfo.video_track_id = track.id;
+              assignVideoTrack(pc, uinfo, track.id);
           }
           let stream = new MediaStream([trans.receiver.track]);
           if (videoStreamHandler) {
@@ -2824,7 +2839,14 @@ function pc_IsConferenceCallingSupported() {
 }
 
 function updateAudioSource(pc: PeerConnection, trackId: string, userId: string, clientId: string) {
-  (pc.audioSources ??= {})[trackId] = {userId, clientId};
+  const sources = pc.audioSources ??= {};
+  for (const oldTrackId of Object.keys(sources)) {
+    const source = sources[oldTrackId];
+    if (oldTrackId !== trackId && source.userId === userId && source.clientId === clientId) {
+      delete sources[oldTrackId];
+    }
+  }
+  sources[trackId] = {userId, clientId};
   const audio = pc.audioStreams && pc.audioStreams[trackId];
   if (includeAudioSource && audioStreamHandler && pc.rtc && audio && audio.track.readyState !== 'ended') {
     audioStreamHandler(pc.convid, audio.streamId, audio.streams, {trackId, userId, clientId});
