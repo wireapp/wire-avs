@@ -1840,7 +1840,8 @@ static void icall_quality_handler(struct icall *icall,
 
 	now = tmr_jiffies();
 
-	char *quality_info = NULL;
+	char *quality_json = NULL;
+	const char *quality_info;
 	struct json_object *jobj = json_object_new_object();
 
 	json_object_object_add(jobj, "quality",
@@ -1882,9 +1883,14 @@ static void icall_quality_handler(struct icall *icall,
 	json_object_object_add(jobj, "peer",
 				json_object_new_string(peer_to_str(peer)));
 
-	if (jzon_encode(&quality_info, jobj)) {
+	/* On failure quality_json stays NULL and only the literal is
+	 * passed on; it must not reach mem_deref */
+	if (jzon_encode(&quality_json, jobj)) {
 		warning("wcall(%p): can not generate quality information\n", wcall);
 		quality_info = "{}";
+	}
+	else {
+		quality_info = quality_json;
 	}
 
 	info(APITAG "wcall(%p): calling netqh:%p %s.%s quality: %s\n",
@@ -1935,7 +1941,7 @@ static void icall_quality_handler(struct icall *icall,
 			    inst->quality.arg);
 
 	mem_deref(jobj);
-	mem_deref(quality_info);
+	mem_deref(quality_json);
 
 	info(APITAG "wcall(%p): netqh:%p (quality=%d) took %llu ms\n",
 	     wcall, inst->quality.netqh, quality, tmr_jiffies() - now);
