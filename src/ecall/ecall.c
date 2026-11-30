@@ -1209,7 +1209,6 @@ static bool turn_use(struct ecall *ecall, const char *url,
 int ecall_add_turnserver(struct ecall *ecall,
 			 struct zapi_ice_server *srv)
 {
-	char *u;
 	int err = 0;
 
 	if (!ecall || !srv)
@@ -1222,14 +1221,6 @@ int ecall_add_turnserver(struct ecall *ecall,
 			ARRAY_SIZE(ecall->turnv));
 		return 0;
 	}
-
-	/* Filter out turns servers */
-	u = strstr(srv->url, "turns:");
-	if (u == srv->url) {
-		info("ecall(%p): ignoring TURNS turnserver: %s\n", ecall, srv->url);
-		return 0;
-	}
-	
 
 	ecall->turnv[ecall->turnc] = *srv;
 	++ecall->turnc;
