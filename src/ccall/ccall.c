@@ -602,10 +602,12 @@ static void ccall_reconnect(struct ccall *ccall,
 
 	if (notify) {
 
-		struct stats_report stats = {
-			.loss_percentages.direction.rx = ICALL_RECONNECTING,
-			.loss_percentages.direction.tx = ICALL_RECONNECTING,
-		};
+		struct stats_report stats;
+		stats_report_init(&stats);
+		/* Legacy quality-handler sentinel, not packet loss: wcall converts
+		 * 201 to RECONNECTING and resets these fields before JSON output. */
+		stats.loss_percentages.direction.rx = ICALL_RECONNECTING;
+		stats.loss_percentages.direction.tx = ICALL_RECONNECTING;
 
 		ICALL_CALL_CB(ccall->icall, qualityh,
 			      &ccall->icall, 

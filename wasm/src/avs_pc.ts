@@ -80,6 +80,7 @@ interface PeerConnection {
   streams: {[ssrc: string]: string};
   gatherTimer: any;
   audioRate: AudioRate;
+  audioSources?: {[trackId: string]: {userId: string; clientId: string}};
   audioStreams?: {[trackId: string]: {streamId: string; streams: readonly MediaStream[]; track: MediaStreamTrack}};
 }
 
@@ -734,6 +735,21 @@ onmessage = async (event) => {
 };
 `
 
+function assignVideoTrack(pc: PeerConnection, user: UserInfo, trackId: string) {
+  for (const key of Object.keys(pc.users)) {
+    const other = pc.users[key];
+    if (other !== user && (other.video_track_id === trackId ||
+        (other.userid === user.userid && other.clientid === user.clientid))) {
+      other.video_track_id = '0';
+      other.frame_width = other.frame_height = 0;
+    }
+  }
+  if (user.video_track_id !== trackId) {
+    user.frame_width = user.frame_height = 0;
+  }
+  user.video_track_id = trackId;
+}
+
 function callStreamHandler(pc: PeerConnection,
                            userid: string,
                            clientid: string,
@@ -765,7 +781,7 @@ function callStreamHandler(pc: PeerConnection,
         pc_log(LOG_LEVEL_INFO, `vsh: id:${track.id} looking for: ${track_id}`);
         if (track.id === track_id) {
             if (uinfo) {
-                uinfo.video_track_id = track_id
+                assignVideoTrack(pc, uinfo, track_id);
             }
           let stream = new MediaStream([trans.receiver.track]);
           if (videoStreamHandler) {
@@ -785,7 +801,7 @@ function callStreamHandler(pc: PeerConnection,
 
         if (track.id === label) {
           if (uinfo) {
-              uinfo.video_track_id = track.id;
+              assignVideoTrack(pc, uinfo, track.id);
           }
           let stream = new MediaStream([trans.receiver.track]);
           if (videoStreamHandler) {
@@ -821,7 +837,7 @@ function createWorker() {
       const {level, logString} = event.data;
       pc_log(level, logString);
     }
-    else if (op === 'audioSource' && includeAudioSource) {
+    else if (op === 'audioSource') {
       const {track_id, userid, clientid} = event.data;
       const pcs = connectionsStore.getPeerConnectionBySelf(self);
       for (const pc of pcs) {
@@ -1787,6 +1803,13 @@ function pc_Create(hnd: number, privacy: number, conv_type: number) {
       if (event.track.kind == "audio")
           setAudioJitterBufferMin(pc, event.receiver);
 
+      if (event.track.kind === 'audio') {
+          delete pc.audioSources?.[event.track.id];
+          event.track.addEventListener('ended', () => {
+              delete pc.audioSources?.[event.track.id];
+          }, {once: true});
+      }
+
       if (event.track.kind == "audio" && audioStreamHandler) {
           const streamId = hnd.toString() + label;
           if (includeAudioSource) {
@@ -2389,6 +2412,7 @@ function pc_RemoveUserInfo(hnd: number, labelPtr: number) {
     for (const trackId of Object.keys(audioStreams)) {
       if (audioStreams[trackId].streamId === hnd.toString() + label) {
         delete audioStreams[trackId];
+        delete pc.audioSources?.[trackId];
       }
     }
     if (audioStreamHandler) {
@@ -2815,6 +2839,14 @@ function pc_IsConferenceCallingSupported() {
 }
 
 function updateAudioSource(pc: PeerConnection, trackId: string, userId: string, clientId: string) {
+  const sources = pc.audioSources ??= {};
+  for (const oldTrackId of Object.keys(sources)) {
+    const source = sources[oldTrackId];
+    if (oldTrackId !== trackId && source.userId === userId && source.clientId === clientId) {
+      delete sources[oldTrackId];
+    }
+  }
+  sources[trackId] = {userId, clientId};
   const audio = pc.audioStreams && pc.audioStreams[trackId];
   if (includeAudioSource && audioStreamHandler && pc.rtc && audio && audio.track.readyState !== 'ended') {
     audioStreamHandler(pc.convid, audio.streamId, audio.streams, {trackId, userId, clientId});
@@ -2969,7 +3001,19 @@ function pc_GetLocalStats(hnd: number) {
         }
 
         // Ignore `priority` as browsers may report values exceeding the AVS JSON decoder range.
-        report += JSON.stringify(stat, (key, value) => key === 'priority' ? undefined : value);
+        let enriched = stat;
+        if (stat.type === 'inbound-rtp' && stat.trackIdentifier) {
+          const user = stat.kind === 'video'
+            ? uinfo_from_video_track_id(pc, stat.trackIdentifier) : null;
+          const source = user ? {userId: user.userid, clientId: user.clientid}
+            : stat.kind === 'audio' ? pc.audioSources?.[stat.trackIdentifier] : undefined;
+          const direct = pc.conv_type === CONV_TYPE_ONEONONE && pc.remote_userid &&
+            pc.remote_userid !== 'sft' && pc.remote_clientid
+            ? {userId: pc.remote_userid, clientId: pc.remote_clientid} : undefined;
+          const identity = source ?? direct;
+          enriched = {...stat, avsUserId: identity?.userId, avsClientId: identity?.clientId};
+        }
+        report += JSON.stringify(enriched, (key, value) => key === 'priority' ? undefined : value);
         report += ',';
       })
       // remove tailing ',' if any

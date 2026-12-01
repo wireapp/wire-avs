@@ -1760,7 +1760,8 @@ static void channel_estab_handler(struct iflow *iflow, void *arg)
 		&ecall->icall, ecall->userid_peer, ecall->clientid_peer,
 		ecall->update, ecall->icall.arg);
 
-	struct stats_report stats = { 0 };
+	struct stats_report stats;
+	stats_report_init(&stats);
 
 	ICALL_CALL_CB(ecall->icall, qualityh,
 		      &ecall->icall, 
@@ -3068,19 +3069,21 @@ int ecall_stats_struct(const struct ecall *ecall,
 	if (!ecall || !stats)
 		return EINVAL;
 
-	IFLOW_CALL(ecall->flow, get_stats, stats);
-
-	return 0;
+	return IFLOW_CALLE(ecall->flow, get_stats, stats);
 }
 
 int ecall_stats(struct re_printf *pf, const struct ecall *ecall)
 {
-	struct stats_report stats;
+	struct stats_report stats = {0};
 	struct json_object *jfstats = NULL;
 	int err = 0;
 
 
-	IFLOW_CALL(ecall->flow, get_stats, &stats);
+	err = IFLOW_CALLE(ecall->flow, get_stats, &stats);
+	if (err) {
+		stats_report_release(&stats);
+		return err;
+	}
 
 	
 	jfstats = jzon_alloc_object();
@@ -3094,6 +3097,7 @@ int ecall_stats(struct re_printf *pf, const struct ecall *ecall)
 	jzon_print(pf, jfstats);
 
 	mem_deref(jfstats);
+	stats_report_release(&stats);
 	return err;
 }
 
@@ -3256,10 +3260,12 @@ int ecall_restart(struct ecall *ecall,
 		goto out;
 	}
 
-	struct stats_report stats = {
-		.loss_percentages.direction.rx = ICALL_RECONNECTING,
-		.loss_percentages.direction.tx = ICALL_RECONNECTING,
-	};
+	struct stats_report stats;
+	stats_report_init(&stats);
+	/* Legacy quality-handler sentinel, not packet loss: wcall converts
+	 * 201 to RECONNECTING and resets these fields before JSON output. */
+	stats.loss_percentages.direction.rx = ICALL_RECONNECTING;
+	stats.loss_percentages.direction.tx = ICALL_RECONNECTING;
 
 	if (notify) {
 		ecall->metrics.m.reconnects_attempted++;
@@ -3348,7 +3354,7 @@ int ecall_activate(struct ecall *ecall, bool active)
 static void quality_handler(void *arg)
 {
 	struct ecall *ecall = arg;
-	struct stats_report stats;
+	struct stats_report stats = {0};
 	int err = 0;
 
 	tmr_start(&ecall->quality.tmr, ecall->quality.interval,
@@ -3374,9 +3380,12 @@ static void quality_handler(void *arg)
 
 		ecall->metrics.m.packetloss_last = dloss;
 		ecall->metrics.m.packetloss_max = MAX(ecall->metrics.m.packetloss_max, dloss);
-		ecall->metrics.m.rtt_last = rtt;
-		ecall->metrics.m.rtt_max = MAX(ecall->metrics.m.rtt_max, rtt);
+		if (stats.rtt.candidate_pair_valid) {
+			ecall->metrics.m.rtt_last = rtt;
+			ecall->metrics.m.rtt_max = MAX(ecall->metrics.m.rtt_max, rtt);
+		}
 	}
+	stats_report_release(&stats);
 }
 
 int ecall_set_quality_interval(struct ecall *ecall,
