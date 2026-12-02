@@ -27,6 +27,30 @@ function peerContext(extra = {}) {
   return context;
 }
 
+test('moving an audio source clears its previous slot but preserves other clients', () => {
+  const context = peerContext();
+  const pc = {audioSources: {}, audioStreams: {}};
+  context.updateAudioSource(pc, 'old', 'user', 'client');
+  context.updateAudioSource(pc, 'other', 'user', 'other-client');
+  context.updateAudioSource(pc, 'new', 'user', 'client');
+  assert.equal(pc.audioSources.old, undefined);
+  assert.equal(pc.audioSources.new.clientId, 'client');
+  assert.equal(pc.audioSources.other.clientId, 'other-client');
+});
+
+test('video track reassignment clears previous owners and cached dimensions', () => {
+  const context = peerContext();
+  const old = {userid: 'user', clientid: 'client', video_track_id: 'old', frame_width: 1280, frame_height: 720};
+  const current = {userid: 'user', clientid: 'client', video_track_id: '0'};
+  const displaced = {userid: 'other', clientid: 'other', video_track_id: 'new', frame_width: 640, frame_height: 360};
+  const pc = {users: {old, current, displaced}};
+  context.assignVideoTrack(pc, current, 'new');
+  assert.equal(old.video_track_id, '0');
+  assert.equal(old.frame_width, 0);
+  assert.equal(displaced.video_track_id, '0');
+  assert.equal(current.video_track_id, 'new');
+});
+
 async function workerContext() {
   const pc = peerContext();
   const messages = [];

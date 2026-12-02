@@ -602,10 +602,12 @@ static void ccall_reconnect(struct ccall *ccall,
 
 	if (notify) {
 
-		struct stats_report stats = {
-			.loss_percentages.direction.rx = ICALL_RECONNECTING,
-			.loss_percentages.direction.tx = ICALL_RECONNECTING,
-		};
+		struct stats_report stats;
+		stats_report_init(&stats);
+		/* Legacy quality-handler sentinel, not packet loss: wcall converts
+		 * 201 to RECONNECTING and resets these fields before JSON output. */
+		stats.loss_percentages.direction.rx = ICALL_RECONNECTING;
+		stats.loss_percentages.direction.tx = ICALL_RECONNECTING;
 
 		ICALL_CALL_CB(ccall->icall, qualityh,
 			      &ccall->icall, 
@@ -2513,6 +2515,12 @@ static int create_ecall(struct ccall *ccall)
 	if (err) {
 		goto out;
 	}
+
+#ifndef __EMSCRIPTEN__
+	/* peerflow test hook; web uses jsflow, peerflow isn't linked */
+	peerflow_test_register_self(self->userid_hash, self->clientid_hash,
+				    self->userid_real, self->clientid_real);
+#endif
 
 	icall_set_callbacks(ecall_get_icall(ecall),
 			    ecall_transp_send_handler,
