@@ -2516,8 +2516,11 @@ static int create_ecall(struct ccall *ccall)
 		goto out;
 	}
 
+#ifndef __EMSCRIPTEN__
+	/* peerflow test hook; web uses jsflow, peerflow isn't linked */
 	peerflow_test_register_self(self->userid_hash, self->clientid_hash,
 				    self->userid_real, self->clientid_real);
+#endif
 
 	icall_set_callbacks(ecall_get_icall(ecall),
 			    ecall_transp_send_handler,
