@@ -45,6 +45,9 @@ missing header.
 | `-R <ms>` | Tile switching: rotate the requested streams every `ms` |
 | `-Y <ms>` | Start every user's video at the same time, `ms` after sftloader starts |
 | `-Q` | Offer the post-quantum DTLS key exchange X25519MLKEM768 (see below) |
+| `-2 call\|answer` | 1:1 peer-to-peer call (no SFT) with a peer outside this process (see below) |
+| `-a <file>` | Send this audio instead of the test tone: raw 16-bit mono PCM, 16 kHz, looped. One user only |
+| `-A <file>` | Write the received audio to a file, same format. One user only; without `-a`, silence is sent |
 | `-l <file>` | Write the AVS/wcall log to a file instead of stdout |
 
 The first user starts the call. The others answer after `answer_ms` (from
@@ -220,6 +223,27 @@ DTLS ClientHello. It is used only when the SFT also supports it with
 DTLS 1.3 (an sftd built with BoringSSL); against an OpenSSL sftd the
 handshake falls back to DTLS 1.2 with classical ECDHE. Look for
 `pf: field trial WebRTC-EnableDtlsPqc -> Enabled` in the log.
+
+## 1:1 peer-to-peer (`-2`)
+
+`-2 call` or `-2 answer` makes a classic 1:1 call (`WCALL_CONV_TYPE_ONEONONE`,
+no SFT) with one user against a peer outside this process, for example AVS
+wasm in a browser. Something else has to pass the wcall messages between
+the two, as the backend would: sftloader writes its outgoing messages to
+fd 3 and reads the peer's messages on stdin, one per line:
+
+```
+userid<TAB>clientid<TAB>message
+```
+
+It needs `-i <convid>` (the same on both peers) and one user; set the
+user id with `-C` so the two peers differ. The call ends after `-d`, then
+sftloader exits. The config has no SFT servers in this mode.
+
+wire-avs-service `test/p2p/run.py` uses it for a native <-> browser
+interop test: it relays the messages, gives each side its own tone
+(`-a` here, an oscillator in the browser), checks the recording (`-A`)
+and reads the DTLS key exchange group from a packet capture.
 
 ## Notes
 
