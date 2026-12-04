@@ -518,6 +518,18 @@ public:
 			return val;
 		}
 
+		// Read when a peer connection is made. Adds the hybrid
+		// post-quantum group X25519MLKEM768 ahead of the classical
+		// ones in the DTLS key exchange, so the SRTP keys can't be
+		// recovered from a recorded handshake later. Both sides
+		// must support it (DTLS 1.3), else X25519/P-256 is used.
+		if (key == "WebRTC-EnableDtlsPqc") {
+			std::string val = peerflow_get_dtls_pqc() ? "Enabled" : "";
+			info("pf: field trial %s -> %s\n", key.c_str(),
+			     val.empty() ? "off" : val.c_str());
+			return val;
+		}
+
 		auto it = trials_.find(key);
 		std::string val = it != trials_.end() ? it->second : "";
 		if (key == "WebRTC-Bwe-SafeResetOnRouteChange")
@@ -1231,6 +1243,20 @@ void peerflow_set_stats_log(bool enable)
 bool peerflow_get_stats_log(void)
 {
 	return stats_log;
+}
+
+static bool dtls_pqc = true;
+
+void peerflow_set_dtls_pqc(bool enable)
+{
+	dtls_pqc = enable;
+	info("pf: DTLS post-quantum key exchange: %s\n",
+	     enable ? "on" : "off");
+}
+
+bool peerflow_get_dtls_pqc(void)
+{
+	return dtls_pqc;
 }
 
 

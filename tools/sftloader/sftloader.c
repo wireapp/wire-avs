@@ -27,6 +27,7 @@ struct sftloader {
 	uint32_t duration;
 	bool use_video;
 	bool verify_video;
+	bool dtls_pqc;
 	char *turn;             /* -T: relay-only via this TURN server */
 	bool video_octo;
 	uint32_t max_vstreams; /* video streams requested per receiver */
@@ -2017,6 +2018,8 @@ static void usage(void)
 		   "\t              after joining)\n"
 		   "\t-D <file>     record a mosaic Y4M of all decoded video\n"
 		   "\t              (rows: receivers, columns: senders; implies -V)\n"
+		   "\t-Q            offer post-quantum DTLS key exchange\n"
+		   "\t              (X25519MLKEM768, needs DTLS 1.3)\n"
 		   "\t-T <url>      relay all media via this TURN server\n"
 		   "\t              (url|username|credential, e.g.\n"
 		   "\t              turn:host:3478?transport=tcp|u|p)\n"
@@ -2036,7 +2039,7 @@ int main(int argc, char **argv)
 	sftloader->max_vstreams = 9;
 
 	for (;;) {
-		const int c = getopt(argc, argv, "C:c:D:d:F:fhi:l:n:P:R:s:S:t:T:u:vVW:Y:");
+		const int c = getopt(argc, argv, "C:c:D:d:F:fhi:l:n:P:QR:s:S:t:T:u:vVW:Y:");
 
 		if (c < 0)
 			break;
@@ -2152,6 +2155,10 @@ int main(int argc, char **argv)
 			sftloader->verify_video = true;
 			break;
 
+		case 'Q':
+			sftloader->dtls_pqc = true;
+			break;
+
 		default:
 			break;
 		}
@@ -2169,6 +2176,7 @@ int main(int argc, char **argv)
 	fd_setsize(1048576);	
 	wcall_init(0);
 	wcall_set_mode(WCALL_MODE_DIRECT);
+	wcall_set_dtls_pqc(sftloader->dtls_pqc);
 	wcall_setup_ex(AVS_FLAG_AUDIO_TEST);
 	sl_dns_init(&sftloader->dnsc);
 	if (!sftloader->convid)
