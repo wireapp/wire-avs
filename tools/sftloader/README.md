@@ -44,6 +44,7 @@ missing header.
 | `-W <n>` | Request at most `n` video streams per client (default 9) |
 | `-R <ms>` | Tile switching: rotate the requested streams every `ms` |
 | `-Y <ms>` | Start every user's video at the same time, `ms` after sftloader starts |
+| `-Q` | Offer the post-quantum DTLS key exchange X25519MLKEM768 (see below) |
 | `-l <file>` | Write the AVS/wcall log to a file instead of stdout |
 
 The first user starts the call. The others answer after `answer_ms` (from
@@ -210,6 +211,15 @@ sftloader -u 50 -s https://sft.example.com -v
 Federation and tile-switching end-to-end tests with coturn are in
 wire-avs-service, `test/federation/run.py` (`--case star|control|tiles`).
 That script writes the `-C` file and runs sftloader for you.
+
+## Post-quantum DTLS (`-Q`)
+
+`-Q` turns on WebRTC's `WebRTC-EnableDtlsPqc` field trial
+(`wcall_set_dtls_pqc`), so each client offers X25519MLKEM768 first in its
+DTLS ClientHello. It is used only when the SFT also supports it with
+DTLS 1.3 (an sftd built with BoringSSL); against an OpenSSL sftd the
+handshake falls back to DTLS 1.2 with classical ECDHE. Look for
+`pf: field trial WebRTC-EnableDtlsPqc -> Enabled` in the log.
 
 ## Notes
 

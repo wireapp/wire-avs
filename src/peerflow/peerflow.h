@@ -23,6 +23,7 @@ extern "C" {
 struct iflow;
 
 bool peerflow_get_stats_log(void);
+bool peerflow_get_dtls_pqc(void);
 	
 int pc_platform_init(void);
 void peerflow_destroy(void);

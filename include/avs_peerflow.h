@@ -20,6 +20,9 @@ void peerflow_start_log(void);
 /* See wcall_set_stats_log */
 void peerflow_set_stats_log(bool enable);
 
+/* See wcall_set_dtls_pqc */
+void peerflow_set_dtls_pqc(bool enable);
+
 int peerflow_alloc(struct iflow		**flowp,
 		   const char		*convid,
 		   const char		*userid_self,
