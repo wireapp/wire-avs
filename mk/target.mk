@@ -289,6 +289,18 @@ CPPFLAGS += \
 	 -I$(CONTRIB_BASE)/webrtc/$(WEBRTC_VER)/include/third_party/opus/src/silk
 endif
 
+# BORINGSSL_PATH: build against a prebuilt BoringSSL instead of
+# contrib/openssl (used by sftd). Headers come from $(BORINGSSL_PATH)/include,
+# libssl.a and libcrypto.a from BORINGSSL_LIB_PATH (default: the cmake
+# build dir $(BORINGSSL_PATH)/build). Builds with webrtc use its BoringSSL.
+ifneq ($(BORINGSSL_PATH),)
+ifeq ($(HAVE_WEBRTC),1)
+$(error BORINGSSL_PATH is only for builds without webrtc (HAVE_WEBRTC=0))
+endif
+BORINGSSL_LIB_PATH ?= $(BORINGSSL_PATH)/build
+CPPFLAGS += -I$(BORINGSSL_PATH)/include
+endif
+
 CXXFLAGS += \
          -fvisibility=hidden -fno-rtti -ffunction-sections -fdata-sections \
 	-Os -g -std=c++20
