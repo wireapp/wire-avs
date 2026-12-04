@@ -39,6 +39,7 @@ missing header.
 | `-t <ms>` | Parsed but currently unused |
 | `-v` | Send video. All users send the same generated picture |
 | `-V` | Stamp and verify video, implies `-v` (see below) |
+| `-F <fps>` | Fail pairs that receive fewer than `fps` frames per second, implies `-V`, not with `-R` (see below) |
 | `-P head\|octo` | Video pattern: talking head (default) or the old moving octagon |
 | `-W <n>` | Request at most `n` video streams per client (default 9) |
 | `-R <ms>` | Tile switching: rotate the requested streams every `ms` |
@@ -64,6 +65,14 @@ established.
 ]
 ```
 
+- `duration_ms` (call length, default `-d`) and `calls` (number of calls,
+  default `-n`) are per user. A user with `calls` > 1 joins again
+  `answer_ms` after leaving, so users leave and join at different times:
+
+  ```json
+  {"userid": "userc", "sft_url": "...", "answer_ms": 5000,
+   "duration_ms": 25000, "calls": 3}
+  ```
 - Only `userid` is required. Every other field defaults to the global
   `-c/-s/-S/-f` value.
 - Userids must be lowercase. AVS lowercases ids in the epoch client list,
@@ -85,7 +94,7 @@ Results go to stdout. A progress line per pair prints every 5 s, and a
 final one at exit:
 
 ```
-VIDEO_RX[final] recv=userb.0000 from=usera.0000 frames=94 ok=94 wrong=0 unreadable=0 wrong_from=-
+VIDEO_RX[final] recv=userb.0000 from=usera.0000 frames=94 ok=94 wrong=0 unreadable=0 wrong_from=- fps=13.1 max_gap_ms=158
 VIDEO_VERIFY: PASS pairs=12 failed=0
 ```
 
@@ -94,8 +103,52 @@ VIDEO_VERIFY: PASS pairs=12 failed=0
 | `ok` | The stamp matches the sender AVS attributed the frame to |
 | `wrong` | Another user's stamp. The receiver shows the wrong person's video. `wrong_from` is the user it actually showed |
 | `unreadable` | No valid stamp, usually a corrupted (mis-decoded) frame. Does not fail the run on its own |
+| `fps` | Rate of `ok` frames, from 3 s after the pair's first frame (encoder ramp-up) to its last frame |
+| `max_gap_ms` | Longest time between two `ok` frames in the same window. A large value means the video froze |
 
 A pair fails if it got no `ok` frames or any `wrong` frame.
+
+### Events and gaps
+
+Each user prints its call events, with `t` in ms since sftloader started:
+
+```
+EVENT t=36656 user=userc.0000 join
+EVENT t=37577 user=userc.0000 estab
+EVENT t=44552 user=userc.0000 video_on
+EVENT t=61659 user=userc.0000 leave
+```
+
+A receiver prints a `VIDEO_GAP` line when a sender's next `ok` frame comes
+more than 500 ms after the previous one. Match `t` against the events to
+see what caused it. A gap that spans the time the sender or receiver was
+out of the call is expected.
+
+```
+VIDEO_GAP t=62685 recv=userb.0000 from=usera.0000 gap_ms=1045
+```
+
+### Frame rate (`-F`)
+
+With `-F <fps>`, a pair also fails if its `fps` is below `<fps>`. Such pairs
+are marked `LOW_FPS`, and a summary line follows the pairs:
+
+```
+VIDEO_FPS[final]: PASS min_fps=10.0 worst_fps=12.7 slow_pairs=0
+```
+
+The `fps` window runs from the warm-up to the last frame, so with users
+leaving and joining it includes the time they were out of the call. Use
+`-F` only when every user stays for the whole call.
+
+The sender captures at 15 fps, so with the default 640x480 the received
+rate is about 13 fps on a good link. Use `-d 30` or longer so the window
+after the warm-up holds enough frames. `-F` can't be used with `-R`,
+because with rotation a pair only gets video part of the time.
+
+```
+sftloader -C users.json -F 10 -n 1 -d 45
+```
 
 Exit codes:
 
