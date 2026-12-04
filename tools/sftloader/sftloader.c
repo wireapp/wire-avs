@@ -27,6 +27,7 @@ struct sftloader {
 	uint32_t duration;
 	bool use_video;
 	bool verify_video;
+	char *turn;             /* -T: relay-only via this TURN server */
 	bool video_octo;
 	uint32_t max_vstreams; /* video streams requested per receiver */
 	uint32_t rotate_ms;    /* rotate requested streams, 0: off */
@@ -628,6 +629,21 @@ static void cfg_timeout(void *arg)
 				goto out;
 			surl = strtok_r(NULL, ",", &at);
 		}
+	}
+
+	if (sftloader->turn) {
+		struct json_object *jturns = json_object_new_array();
+
+		if (!jturns) {
+			err = ENOMEM;
+			goto out;
+		}
+		err = add_sft_entry(jturns, sftloader->turn);
+		if (err) {
+			mem_deref(jturns);
+			goto out;
+		}
+		json_object_object_add(jobj, "ice_servers", jturns);
 	}
 
 	json_object_object_add(jobj, "sft_servers", jsfts);
@@ -1612,6 +1628,12 @@ static int create_user(struct sft_user **sup,
 
 	list_append(&sftloader->userl, &su->le, su);
 
+	/* Relay-only ICE (privacy mode), so all media and the DTLS
+	 * handshake go through the -T TURN server.
+	 */
+	if (sftloader->turn)
+		wcall_enable_privacy(su->wuser, 1);
+
 	wcall_set_req_clients_handler(su->wuser, req_clients_handler);
 	wcall_set_req_new_epoch_handler(su->wuser, req_new_epoch_handler);
 	wcall_set_participant_changed_handler(su->wuser, participant_changed_handler, su);
@@ -1995,6 +2017,9 @@ static void usage(void)
 		   "\t              after joining)\n"
 		   "\t-D <file>     record a mosaic Y4M of all decoded video\n"
 		   "\t              (rows: receivers, columns: senders; implies -V)\n"
+		   "\t-T <url>      relay all media via this TURN server\n"
+		   "\t              (url|username|credential, e.g.\n"
+		   "\t              turn:host:3478?transport=tcp|u|p)\n"
 		   "\t-l <file>     log file\n");
 }
 
@@ -2011,7 +2036,7 @@ int main(int argc, char **argv)
 	sftloader->max_vstreams = 9;
 
 	for (;;) {
-		const int c = getopt(argc, argv, "C:c:D:d:F:fhi:l:n:P:R:s:S:t:u:vVW:Y:");
+		const int c = getopt(argc, argv, "C:c:D:d:F:fhi:l:n:P:R:s:S:t:T:u:vVW:Y:");
 
 		if (c < 0)
 			break;
@@ -2094,6 +2119,10 @@ int main(int argc, char **argv)
 
 		case 's':
 			str_dup(&sftloader->sft_url, optarg);
+			break;
+
+		case 'T':
+			str_dup(&sftloader->turn, optarg);
 			break;
 
 		case 'S':
