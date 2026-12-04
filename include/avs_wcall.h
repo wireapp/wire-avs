@@ -571,6 +571,18 @@ void wcall_set_adaptive_red(int enable);
 void wcall_set_stats_log(int enable);
 
 /**
+ * Whether the DTLS handshake offers the hybrid post-quantum key exchange
+ * X25519MLKEM768 (first, ahead of X25519 and P-256), so recorded calls
+ * can't be decrypted later with a quantum computer. It is used only when
+ * the other side (SFT or client) also supports it with DTLS 1.3;
+ * otherwise the classical key exchange is used, so it is safe against
+ * older peers. On by default; turn it off as a kill switch. For all
+ * instances and the calls set up from now on. No effect in web builds
+ * (the browser decides; Chrome offers it by default).
+ */
+void wcall_set_dtls_pqc(int enable);
+
+/**
  * Client list management (conference calls).
  */
 typedef void (wcall_req_clients_h)(WUSER_HANDLE wuser,
