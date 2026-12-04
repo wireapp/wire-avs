@@ -138,7 +138,6 @@ info:
 	@echo "  BUILD_TARGET: $(BUILD_TARGET)"
 	@echo "           SDK: $(SDK)"
 	@echo " HAVE_PROTOBUF: $(HAVE_PROTOBUF)"
-	@echo "HAVE_CRYPTOBOX: $(HAVE_CRYPTOBOX)"
 	@echo "   HAVE_WEBRTC: $(HAVE_WEBRTC)"
 
 version:
