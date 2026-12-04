@@ -38,10 +38,6 @@ sftloader_DEPS += $(CONTRIB_PROTOBUF_TARGET)
 sftloader_LIBS += $(CONTRIB_PROTOBUF_LIBS)
 endif
 
-ifneq ($(HAVE_CRYPTOBOX),)
-sftloader_DEPS += $(CONTRIB_CRYPTOBOX_TARGET)
-sftloader_LIBS += $(CONTRIB_CRYPTOBOX_LIBS)
-endif
 
 
 include mk/tool.mk
