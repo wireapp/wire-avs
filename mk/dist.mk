@@ -496,8 +496,19 @@ dist_clean:
 
 ifeq ($(HOST_OS),linux)
 dist: dist_linux
-dist_host: dist_linux
 else
 dist: dist_android dist_xc dist_wasm
+endif
+
+# With BORINGSSL_PATH (sftd) only the avscore tarball, for the host arch:
+# the frameworks and libavs.so are for clients, and the osx framework is
+# universal, which a single-arch BoringSSL can't link.
+ifneq ($(BORINGSSL_PATH),)
+dist_host:
+	$(MAKE) avs
+	$(MAKE) $(BUILD_DIST_BASE)/$(HOST_OS)/avscore.tar.bz2
+else ifeq ($(HOST_OS),linux)
+dist_host: dist_linux
+else
 dist_host: dist_osx
 endif
