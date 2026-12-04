@@ -18,6 +18,7 @@ struct sftloader {
 	char *sft_url;
 	char *sfts_all;
 	char *users_cfg;
+	char *rec_file;         /* -D: mosaic Y4M of decoded video */
 	bool is_federating;
 	uint32_t ncalls;
 	uint32_t nusers;
@@ -26,11 +27,13 @@ struct sftloader {
 	uint32_t duration;
 	bool use_video;
 	bool verify_video;
+	char *turn;             /* -T: relay-only via this TURN server */
 	bool video_octo;
 	uint32_t max_vstreams; /* video streams requested per receiver */
 	uint32_t rotate_ms;    /* rotate requested streams, 0: off */
 	uint32_t nusers_created;
 	uint32_t video_sync_ms; /* start all video at t0 + this, 0: off */
+	double min_fps;         /* fail pairs below this fps, 0: off */
 	uint64_t t0;
 	struct tmr tmr;
 	struct tmr tmr_vreport;
@@ -57,6 +60,7 @@ struct sft_user {
 	char *sfts_all;  /* comma separated list of urls */
 	bool is_federating;
 	int answer_ms;   /* <0: random 2-12s */
+	uint32_t duration; /* ms per call, 0: until the end */
 
 	/* Other participants that send video, sorted by user/client id,
 	 * and the rotation offset into it for tile switching (-W/-R).
@@ -111,6 +115,12 @@ int32_t test_capturer_read_id(const struct avs_vidframe *frame);
  */
 #define VID_ID_LEN 128
 #define VID_REPORT_MS 5000
+/* Frame rate is measured from this long after a pair's first frame, so
+ * the encoder's ramp-up after video start does not count.
+ */
+#define VID_WARMUP_MS 3000
+/* Gaps between ok frames longer than this are printed as VIDEO_GAP */
+#define VID_GAP_MS 500
 
 struct vid_peer {
 	char userid[VID_ID_LEN];
@@ -123,6 +133,13 @@ struct vid_rx {
 	uint32_t wrong;      /* stamp is another user's */
 	uint32_t unreadable; /* no valid stamp */
 	int32_t  wrong_id;   /* last wrong stamp seen */
+
+	/* Frame rate of correctly stamped frames, after the warm-up */
+	uint64_t first_ms;    /* first ok frame */
+	uint64_t meas_ms;     /* first ok frame after the warm-up */
+	uint64_t last_ms;     /* last ok frame */
+	uint32_t meas_frames; /* ok frames since meas_ms */
+	uint32_t max_gap_ms;  /* longest gap between ok frames since meas_ms */
 };
 
 static struct {
@@ -134,6 +151,19 @@ static struct {
 } g_vid = {PTHREAD_MUTEX_INITIALIZER, 0, NULL, NULL, NULL};
 
 static struct sftloader *sftloader = NULL;
+
+/* ms since sftloader started, the time base for EVENT and VIDEO_GAP */
+static uint64_t t_rel(uint64_t now)
+{
+	return now - sftloader->t0;
+}
+
+static void user_event(const struct sft_user *su, const char *what)
+{
+	re_printf("EVENT t=%llu user=%s.%s %s\n",
+		  (unsigned long long)t_rel(tmr_jiffies()),
+		  su->userid, su->clientid, what);
+}
 #if 0
 const static char fake_userid[] = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const static char fake_clientid[] = "aaaaaaaaaaaaaaaa";
@@ -387,8 +417,10 @@ static void answer_timeout(void *arg)
 	int call_type = sftloader->use_video ? WCALL_CALL_TYPE_VIDEO
 	                                     : WCALL_CALL_TYPE_NORMAL;
 	
+	user_event(su, "join");
 	wcall_answer(su->wuser, su->convid, call_type, true);
-	tmr_start(&su->tmr.duration, sftloader->duration, end_timeout, su);	
+	if (su->duration)
+		tmr_start(&su->tmr.duration, su->duration, end_timeout, su);
 }
 
 static void answer_call(struct sft_user *su)
@@ -460,6 +492,7 @@ static void close_handler(int reason,
 	struct sft_user *su = arg;
 
 	re_printf("close_handler(%p) closed reason=%d\n", su, reason);
+	user_event(su, "closed");
 
 	tmr_cancel(&su->tmr.rotate);
 	su->vpeers.n = 0;
@@ -598,6 +631,21 @@ static void cfg_timeout(void *arg)
 		}
 	}
 
+	if (sftloader->turn) {
+		struct json_object *jturns = json_object_new_array();
+
+		if (!jturns) {
+			err = ENOMEM;
+			goto out;
+		}
+		err = add_sft_entry(jturns, sftloader->turn);
+		if (err) {
+			mem_deref(jturns);
+			goto out;
+		}
+		json_object_object_add(jobj, "ice_servers", jturns);
+	}
+
 	json_object_object_add(jobj, "sft_servers", jsfts);
 	json_object_object_add(jobj, "sft_servers_all", jsfts_all);
 	jsfts = jsfts_all = NULL;
@@ -703,6 +751,17 @@ static void req_clients_handler(WUSER_HANDLE wuser,
 	mem_deref(json);
 }
 
+/* AVS resets the call keys when a user leaves and asks for a new epoch
+ * when it joins again. Every user has the same fixed key, so set the
+ * same epoch info as on the first join, or a rejoined user can't
+ * encrypt or decrypt any media.
+ */
+static void req_new_epoch_handler(WUSER_HANDLE wuser,
+				  const char *convid, void *arg)
+{
+	req_clients_handler(wuser, convid, arg);
+}
+
 static void video_timeout(void *arg)
 {
 	struct sft_user *su = arg;
@@ -717,6 +776,7 @@ static void video_timeout(void *arg)
 
 	wcall_set_video_send_state(su->wuser, su->convid, su->video_state);
 	if (su->video_state == WCALL_VIDEO_STATE_STARTED) {
+		user_event(su, "video_on");
 		su->video_state = WCALL_VIDEO_STATE_STOPPED;
 		/* If only enabling video once keep the return, otherwise remove */
 		return;
@@ -756,6 +816,7 @@ static void estab_handler(const char *convid,
 	struct sft_user *su = arg;
 
 	re_printf("estab_handler: su=%p\n", su);
+	user_event(su, "estab");
 
 	video_timeout(su);
 }
@@ -947,6 +1008,329 @@ static int vid_peer_index(const char *userid, const char *clientid)
 	return -1;
 }
 
+/*
+ * Recording (-D <file>), for demos: one mosaic Y4M of what every user
+ * decoded. Row = receiver, column = sender, diagonal = the user's own
+ * stamped outgoing video. Tile border: green = stamp matches the sender,
+ * red = another user's stamp, yellow = unreadable stamp, grey = no video
+ * for over a second, white = own video.
+ */
+/* Tile size: 640x480 for up to 2 users, else 320x240 */
+#define REC_FPS 15
+#define REC_BORDER 4
+#define REC_STALE_MS 1000
+#define REC_TILE_SZ ((size_t)g_rec.tw * g_rec.th * 3 / 2)
+/* Keep a red border this long after a wrong frame, so it can be seen */
+#define REC_WRONG_HOLD_MS 1500
+
+enum rec_state {REC_NONE = 0, REC_OK, REC_WRONG, REC_UNREADABLE, REC_SELF};
+
+static struct {
+	pthread_mutex_t lock;
+	FILE *fp;
+	uint32_t n;
+	uint32_t tw, th;    /* tile size */
+	uint8_t *tiles;     /* [n * n] I420, g_rec.tw x g_rec.th */
+	uint8_t *state;     /* [n * n] enum rec_state */
+	uint64_t *upd_ms;   /* [n * n] last update */
+	uint64_t *wrong_ms; /* [n * n] last wrong frame */
+	uint8_t *out;       /* mosaic frame */
+	uint64_t start_ms;
+	uint32_t nframes;
+	struct tmr tmr;
+} g_rec = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static void rec_scale(uint8_t *dst, const struct avs_vidframe *f)
+{
+	const int tw = (int)g_rec.tw, th = (int)g_rec.th;
+	uint8_t *du = dst + tw * th;
+	uint8_t *dv = du + tw * th / 4;
+	int cw = (f->w + 1) / 2, ch = (f->h + 1) / 2;
+	int x, y;
+
+	for (y = 0; y < th; y++) {
+		const uint8_t *s = f->y + (size_t)(y * f->h / th) * f->ys;
+
+		for (x = 0; x < tw; x++)
+			dst[y * tw + x] = s[x * f->w / tw];
+	}
+	for (y = 0; y < th / 2; y++) {
+		size_t sy = (size_t)(y * ch / (th / 2));
+		const uint8_t *su = f->u + sy * f->us;
+		const uint8_t *sv = f->v + sy * f->vs;
+
+		for (x = 0; x < tw / 2; x++) {
+			int sx = x * cw / (tw / 2);
+
+			du[y * tw / 2 + x] = su[sx];
+			dv[y * tw / 2 + x] = sv[sx];
+		}
+	}
+}
+
+/* Called from the capture and render threads */
+static void rec_put(int ridx, int sidx, const struct avs_vidframe *f,
+		    enum rec_state st)
+{
+	size_t t;
+
+	if (ridx < 0 || sidx < 0 || !f || f->type != AVS_VIDFRAME_I420 ||
+	    f->w < 2 || f->h < 2)
+		return;
+
+	pthread_mutex_lock(&g_rec.lock);
+	if (g_rec.fp && (uint32_t)ridx < g_rec.n && (uint32_t)sidx < g_rec.n) {
+		t = (size_t)ridx * g_rec.n + (size_t)sidx;
+		rec_scale(g_rec.tiles + t * REC_TILE_SZ, f);
+		g_rec.state[t] = (uint8_t)st;
+		g_rec.upd_ms[t] = tmr_jiffies();
+		if (st == REC_WRONG)
+			g_rec.wrong_ms[t] = g_rec.upd_ms[t];
+	}
+	pthread_mutex_unlock(&g_rec.lock);
+}
+
+static void rec_fill(uint8_t *plane, uint32_t stride, uint32_t x0,
+		     uint32_t y0, uint32_t w, uint32_t h, uint8_t v)
+{
+	uint32_t y;
+
+	for (y = y0; y < y0 + h; y++)
+		memset(plane + (size_t)y * stride + x0, v, w);
+}
+
+static void rec_rect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t h,
+		     const uint8_t yuv[3])
+{
+	uint32_t W = g_rec.n * g_rec.tw, H = g_rec.n * g_rec.th;
+	uint8_t *py = g_rec.out;
+	uint8_t *pu = py + (size_t)W * H;
+	uint8_t *pv = pu + (size_t)W * H / 4;
+
+	rec_fill(py, W, x0, y0, w, h, yuv[0]);
+	rec_fill(pu, W / 2, x0 / 2, y0 / 2, w / 2, h / 2, yuv[1]);
+	rec_fill(pv, W / 2, x0 / 2, y0 / 2, w / 2, h / 2, yuv[2]);
+}
+
+static void rec_compose(uint64_t now)
+{
+	static const uint8_t col[][3] = {
+		[REC_NONE]       = {100, 128, 128},
+		[REC_OK]         = {150,  44,  21},
+		[REC_WRONG]      = { 82,  90, 240},
+		[REC_UNREADABLE] = {210,  16, 146},
+		[REC_SELF]       = {235, 128, 128},
+	};
+	static const uint8_t black[3] = {16, 128, 128};
+	uint32_t W = g_rec.n * g_rec.tw, H = g_rec.n * g_rec.th;
+	uint8_t *py = g_rec.out;
+	uint8_t *pu = py + (size_t)W * H;
+	uint8_t *pv = pu + (size_t)W * H / 4;
+	uint32_t r, c, y, b = REC_BORDER;
+
+	for (r = 0; r < g_rec.n; r++) {
+		for (c = 0; c < g_rec.n; c++) {
+			size_t t = (size_t)r * g_rec.n + c;
+			const uint8_t *tile = g_rec.tiles + t * REC_TILE_SZ;
+			uint32_t x0 = c * g_rec.tw, y0 = r * g_rec.th;
+			int st = g_rec.state[t];
+
+			if (!g_rec.upd_ms[t]) {
+				rec_rect(x0, y0, g_rec.tw, g_rec.th, black);
+				st = REC_NONE;
+			}
+			else {
+				for (y = 0; y < g_rec.th; y++)
+					memcpy(py + (size_t)(y0 + y) * W + x0,
+					       tile + y * g_rec.tw, g_rec.tw);
+				for (y = 0; y < g_rec.th / 2; y++) {
+					memcpy(pu + (size_t)(y0 / 2 + y) * W / 2
+					       + x0 / 2,
+					       tile + g_rec.tw * g_rec.th
+					       + y * g_rec.tw / 2, g_rec.tw / 2);
+					memcpy(pv + (size_t)(y0 / 2 + y) * W / 2
+					       + x0 / 2,
+					       tile + g_rec.tw * g_rec.th * 5 / 4
+					       + y * g_rec.tw / 2, g_rec.tw / 2);
+				}
+				if (now - g_rec.upd_ms[t] > REC_STALE_MS)
+					st = REC_NONE;
+				if (g_rec.wrong_ms[t] &&
+				    now - g_rec.wrong_ms[t] < REC_WRONG_HOLD_MS)
+					st = REC_WRONG;
+			}
+
+			rec_rect(x0, y0, g_rec.tw, b, col[st]);
+			rec_rect(x0, y0 + g_rec.th - b, g_rec.tw, b, col[st]);
+			rec_rect(x0, y0, b, g_rec.th, col[st]);
+			rec_rect(x0 + g_rec.tw - b, y0, b, g_rec.th, col[st]);
+		}
+	}
+}
+
+/* Main thread, REC_FPS times per second, wall clock paced */
+static void rec_timeout(void *arg)
+{
+	size_t sz = (size_t)g_rec.n * g_rec.tw * g_rec.n * g_rec.th * 3 / 2;
+	uint64_t now = tmr_jiffies(), next;
+
+	(void)arg;
+
+	pthread_mutex_lock(&g_rec.lock);
+	rec_compose(now);
+	pthread_mutex_unlock(&g_rec.lock);
+
+	if (fputs("FRAME\n", g_rec.fp) < 0 ||
+	    fwrite(g_rec.out, 1, sz, g_rec.fp) != sz) {
+		re_fprintf(stderr, "sftloader: recording write failed\n");
+		return;
+	}
+	g_rec.nframes++;
+
+	next = g_rec.start_ms + (uint64_t)g_rec.nframes * 1000 / REC_FPS;
+	tmr_start(&g_rec.tmr, next > now ? next - now : 0, rec_timeout, NULL);
+}
+
+static int rec_start(const char *path)
+{
+	uint32_t n = g_vid.n, i;
+	FILE *fp;
+
+	g_rec.tw = n <= 2 ? 640 : 320;
+	g_rec.th = n <= 2 ? 480 : 240;
+
+	g_rec.tiles = calloc((size_t)n * n, REC_TILE_SZ);
+	g_rec.state = calloc((size_t)n * n, 1);
+	g_rec.upd_ms = calloc((size_t)n * n, sizeof(*g_rec.upd_ms));
+	g_rec.wrong_ms = calloc((size_t)n * n, sizeof(*g_rec.wrong_ms));
+	g_rec.out = malloc((size_t)n * g_rec.tw * n * g_rec.th * 3 / 2);
+	if (!g_rec.tiles || !g_rec.state || !g_rec.upd_ms || !g_rec.wrong_ms ||
+	    !g_rec.out)
+		return ENOMEM;
+
+	fp = fopen(path, "wb");
+	if (!fp)
+		return errno;
+	re_fprintf(fp, "YUV4MPEG2 W%u H%u F%u:1 Ip A1:1 C420jpeg\n",
+		   n * g_rec.tw, n * g_rec.th, REC_FPS);
+
+	re_printf("REC_LAYOUT file=%s n=%u tile=%ux%u fps=%u peers=",
+		  path, n, g_rec.tw, g_rec.th, REC_FPS);
+	for (i = 0; i < n; i++)
+		re_printf("%s%s.%s", i ? "," : "",
+			  g_vid.peers[i].userid, g_vid.peers[i].clientid);
+	re_printf("\n");
+
+	pthread_mutex_lock(&g_rec.lock);
+	g_rec.n = n;
+	g_rec.fp = fp;
+	pthread_mutex_unlock(&g_rec.lock);
+
+	tmr_init(&g_rec.tmr);
+	g_rec.start_ms = tmr_jiffies();
+	tmr_start(&g_rec.tmr, 0, rec_timeout, NULL);
+
+	return 0;
+}
+
+static void rec_stop(void)
+{
+	FILE *fp;
+
+	tmr_cancel(&g_rec.tmr);
+
+	pthread_mutex_lock(&g_rec.lock);
+	fp = g_rec.fp;
+	g_rec.fp = NULL;
+	pthread_mutex_unlock(&g_rec.lock);
+
+	if (fp) {
+		fclose(fp);
+		re_printf("REC_DONE frames=%u\n", g_rec.nframes);
+	}
+}
+
+/* Only call once the media threads are gone (after wcall_close) */
+static void rec_free(void)
+{
+	free(g_rec.tiles);
+	free(g_rec.state);
+	free(g_rec.upd_ms);
+	free(g_rec.wrong_ms);
+	free(g_rec.out);
+	g_rec.tiles = g_rec.state = g_rec.out = NULL;
+	g_rec.upd_ms = g_rec.wrong_ms = NULL;
+	g_rec.n = 0;
+}
+
+/*
+ * Sender side badge for recordings: a big coloured letter (A, B, ...)
+ * per user in the bottom right corner, encoded and forwarded with the
+ * video, so a frame shown under the wrong user is visible to a person.
+ */
+#define REC_BADGE_SCALE 10
+#define REC_BADGE_PAD   10
+
+static void rec_badge(struct avs_vidframe *f, int idx)
+{
+	static const uint8_t glyph[][7] = {
+		{0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11}, /* A */
+		{0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e}, /* B */
+		{0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e}, /* C */
+		{0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c}, /* D */
+		{0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f}, /* E */
+		{0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10}, /* F */
+	};
+	static const uint8_t col[][3] = {
+		{ 82,  90, 240}, /* red */
+		{ 41, 240, 110}, /* blue */
+		{145,  54,  34}, /* green */
+		{152,  50, 188}, /* orange */
+		{ 84, 186, 175}, /* purple */
+		{170, 166,  16}, /* cyan */
+	};
+	int ng = (int)(sizeof(glyph) / sizeof(glyph[0]));
+	int bw = 5 * REC_BADGE_SCALE + 2 * REC_BADGE_PAD;
+	int bh = 7 * REC_BADGE_SCALE + 2 * REC_BADGE_PAD;
+	int x0 = f->w - bw - 16, y0 = f->h - bh - 16;
+	int x, y;
+
+	if (idx < 0 || idx >= ng || f->type != AVS_VIDFRAME_I420 ||
+	    x0 < 0 || y0 < 0)
+		return;
+	x0 &= ~1;
+	y0 &= ~1;
+
+	for (y = 0; y < bh; y++) {
+		uint8_t *py = f->y + (size_t)(y0 + y) * f->ys + x0;
+		int gy = (y - REC_BADGE_PAD) / REC_BADGE_SCALE;
+
+		for (x = 0; x < bw; x++) {
+			int gx = (x - REC_BADGE_PAD) / REC_BADGE_SCALE;
+			bool on = x >= REC_BADGE_PAD && y >= REC_BADGE_PAD &&
+				gx < 5 && gy < 7 &&
+				(glyph[idx][gy] & (0x10 >> gx));
+
+			py[x] = on ? 235 : col[idx][0];
+		}
+	}
+	for (y = 0; y < bh / 2; y++) {
+		uint8_t *pu = f->u + (size_t)(y0 / 2 + y) * f->us + x0 / 2;
+		uint8_t *pv = f->v + (size_t)(y0 / 2 + y) * f->vs + x0 / 2;
+		int gy = (2 * y - REC_BADGE_PAD) / REC_BADGE_SCALE;
+
+		for (x = 0; x < bw / 2; x++) {
+			int gx = (2 * x - REC_BADGE_PAD) / REC_BADGE_SCALE;
+			bool on = 2 * x >= REC_BADGE_PAD &&
+				2 * y >= REC_BADGE_PAD && gx < 5 && gy < 7 &&
+				(glyph[idx][gy] & (0x10 >> gx));
+
+			pu[x] = on ? 128 : col[idx][1];
+			pv[x] = on ? 128 : col[idx][2];
+		}
+	}
+}
+
 /* Called from the capture thread, once per sending user */
 static void vid_stamp_handler(struct avs_vidframe *frame,
 			      const char *userid_self,
@@ -957,8 +1341,12 @@ static void vid_stamp_handler(struct avs_vidframe *frame,
 
 	(void)arg;
 
-	if (idx >= 0)
+	if (idx >= 0) {
 		test_capturer_stamp_id(frame, (uint16_t)(idx + 1));
+		if (sftloader->rec_file)
+			rec_badge(frame, idx);
+		rec_put(idx, idx, frame, REC_SELF);
+	}
 }
 
 /* Called from the render thread for every decoded frame */
@@ -980,6 +1368,8 @@ static void vid_render_tap(const struct avs_vidframe *frame,
 		return;
 
 	id = test_capturer_read_id(frame);
+	rec_put(ridx, sidx, frame, id == sidx + 1 ? REC_OK
+				  : id > 0 ? REC_WRONG : REC_UNREADABLE);
 
 	pthread_mutex_lock(&g_vid.lock);
 	if (sidx < 0) {
@@ -989,7 +1379,36 @@ static void vid_render_tap(const struct avs_vidframe *frame,
 		rx = &g_vid.rx[ridx * g_vid.n + sidx];
 		rx->frames++;
 		if (id == sidx + 1) {
+			uint64_t now = tmr_jiffies();
+
 			rx->ok++;
+			if (rx->last_ms && now - rx->last_ms > VID_GAP_MS) {
+				re_printf("VIDEO_GAP t=%llu recv=%s.%s "
+					  "from=%s.%s gap_ms=%llu\n",
+					  (unsigned long long)t_rel(now),
+					  g_vid.peers[ridx].userid,
+					  g_vid.peers[ridx].clientid,
+					  g_vid.peers[sidx].userid,
+					  g_vid.peers[sidx].clientid,
+					  (unsigned long long)
+					  (now - rx->last_ms));
+			}
+			if (!rx->first_ms) {
+				rx->first_ms = now;
+			}
+			else if (now >= rx->first_ms + VID_WARMUP_MS) {
+				if (rx->meas_frames) {
+					uint64_t gap = now - rx->last_ms;
+
+					if (gap > rx->max_gap_ms)
+						rx->max_gap_ms = (uint32_t)gap;
+				}
+				else {
+					rx->meas_ms = now;
+				}
+				rx->meas_frames++;
+			}
+			rx->last_ms = now;
 		}
 		else if (id > 0) {
 			rx->wrong++;
@@ -1002,14 +1421,32 @@ static void vid_render_tap(const struct avs_vidframe *frame,
 	pthread_mutex_unlock(&g_vid.lock);
 }
 
+/* Frames per second of a pair after the warm-up, 0 if not enough frames */
+static double vid_rx_fps(const struct vid_rx *rx)
+{
+	uint64_t span;
+
+	if (rx->meas_frames < 2)
+		return 0.0;
+
+	span = rx->last_ms - rx->meas_ms;
+	if (!span)
+		return 0.0;
+
+	return (double)(rx->meas_frames - 1) * 1000.0 / (double)span;
+}
+
 /* Prints per-pair results, returns the number of failed pairs.
  * A pair fails if no correctly stamped frame was received,
- * or if any frame carried another sender's stamp.
+ * if any frame carried another sender's stamp,
+ * or (with -F) if its frame rate is below the minimum.
  */
 static uint32_t vid_report(const char *tag)
 {
 	uint32_t r, s;
 	uint32_t nfailed = 0;
+	uint32_t nslow = 0;
+	double worst_fps = -1.0;
 
 	if (!g_vid.n)
 		return 0;
@@ -1019,6 +1456,8 @@ static uint32_t vid_report(const char *tag)
 		for (s = 0; s < g_vid.n; ++s) {
 			struct vid_rx *rx = &g_vid.rx[r * g_vid.n + s];
 			const char *wrong_from = "-";
+			double fps;
+			bool slow;
 
 			if (r == s)
 				continue;
@@ -1027,17 +1466,27 @@ static uint32_t vid_report(const char *tag)
 			    (uint32_t)rx->wrong_id <= g_vid.n)
 				wrong_from = g_vid.peers[rx->wrong_id - 1].userid;
 
-			if (rx->ok == 0 || rx->wrong > 0)
+			fps = vid_rx_fps(rx);
+			slow = sftloader->min_fps > 0
+				&& fps < sftloader->min_fps;
+			if (worst_fps < 0 || fps < worst_fps)
+				worst_fps = fps;
+			if (slow)
+				++nslow;
+
+			if (rx->ok == 0 || rx->wrong > 0 || slow)
 				++nfailed;
 
 			re_printf("VIDEO_RX[%s] recv=%s.%s from=%s.%s "
 				  "frames=%u ok=%u wrong=%u unreadable=%u "
-				  "wrong_from=%s\n",
+				  "wrong_from=%s fps=%.1f max_gap_ms=%u%s\n",
 				  tag,
 				  g_vid.peers[r].userid, g_vid.peers[r].clientid,
 				  g_vid.peers[s].userid, g_vid.peers[s].clientid,
 				  rx->frames, rx->ok, rx->wrong,
-				  rx->unreadable, wrong_from);
+				  rx->unreadable, wrong_from,
+				  fps, rx->max_gap_ms,
+				  slow ? " LOW_FPS" : "");
 		}
 		if (g_vid.unknown[r]) {
 			re_printf("VIDEO_RX[%s] recv=%s.%s from=unknown "
@@ -1048,6 +1497,14 @@ static uint32_t vid_report(const char *tag)
 		}
 	}
 	pthread_mutex_unlock(&g_vid.lock);
+
+	if (sftloader->min_fps > 0) {
+		re_printf("VIDEO_FPS[%s]: %s min_fps=%.1f worst_fps=%.1f "
+			  "slow_pairs=%u\n",
+			  tag, nslow ? "FAIL" : "PASS",
+			  sftloader->min_fps, worst_fps < 0 ? 0.0 : worst_fps,
+			  nslow);
+	}
 
 	return nfailed;
 }
@@ -1143,6 +1600,7 @@ static int create_user(struct sft_user **sup,
 	su->is_federating = sftloader->is_federating;
 	su->answer_ms = -1;
 	su->ncalls = sftloader->ncalls;
+	su->duration = sftloader->duration;
 	su->video_state = WCALL_VIDEO_STATE_STOPPED;
 
 	tmr_init(&su->tmr.t);
@@ -1170,7 +1628,14 @@ static int create_user(struct sft_user **sup,
 
 	list_append(&sftloader->userl, &su->le, su);
 
+	/* Relay-only ICE (privacy mode), so all media and the DTLS
+	 * handshake go through the -T TURN server.
+	 */
+	if (sftloader->turn)
+		wcall_enable_privacy(su->wuser, 1);
+
 	wcall_set_req_clients_handler(su->wuser, req_clients_handler);
+	wcall_set_req_new_epoch_handler(su->wuser, req_new_epoch_handler);
 	wcall_set_participant_changed_handler(su->wuser, participant_changed_handler, su);
 	wcall_set_network_quality_handler(su->wuser, quality_handler, 10, su);
 
@@ -1294,6 +1759,7 @@ static int load_users_cfg(const char *path)
 		char clientid[ECONN_ID_LEN];
 		char *str = NULL;
 		int answer_ms;
+		int val;
 
 		userid = jusr ? jzon_str(jusr, "userid") : NULL;
 		if (!userid) {
@@ -1331,11 +1797,17 @@ static int load_users_cfg(const char *path)
 						  su->is_federating);
 		if (0 == jzon_int(&answer_ms, jusr, "answer_ms"))
 			su->answer_ms = answer_ms;
+		if (0 == jzon_int(&val, jusr, "duration_ms") && val >= 0)
+			su->duration = (uint32_t)val;
+		if (0 == jzon_int(&val, jusr, "calls") && val > 0)
+			su->ncalls = val;
 
-		re_printf("user[%d]: %s.%s sft=%s all=%s fed=%d answer=%d\n",
+		re_printf("user[%d]: %s.%s sft=%s all=%s fed=%d answer=%d "
+			  "duration=%u calls=%d\n",
 			  i, su->userid, su->clientid,
 			  su->sft_url, su->sfts_all,
-			  su->is_federating, su->answer_ms);
+			  su->is_federating, su->answer_ms,
+			  su->duration, su->ncalls);
 	}
 	sftloader->nusers = nusers;
 
@@ -1355,6 +1827,7 @@ static void end_timeout(void *arg)
 	struct sft_user *su = arg;
 
 	re_printf("end_timeout(%p): wuser=%08x\n", su, su->wuser);
+	user_event(su, "leave");
 	
 	wcall_end(su->wuser, su->convid);
 }
@@ -1398,9 +1871,11 @@ static void start_call(struct sft_user *su)
         wcall_start(su->wuser, sftloader->convid, call_type,
 		    WCALL_CONV_TYPE_CONFERENCE_MLS, 1, 0);
 
+	user_event(su, "join");
+
 	/* The caller must leave too, or the process never ends */
-	if (sftloader->duration)
-		tmr_start(&su->tmr.duration, sftloader->duration,
+	if (su->duration)
+		tmr_start(&su->tmr.duration, su->duration,
 			  end_timeout, su);
 }
 
@@ -1506,6 +1981,7 @@ static void sl_destructor(void *arg)
 	mem_deref(sl->sft_url);
 	mem_deref(sl->sfts_all);
 	mem_deref(sl->users_cfg);
+	mem_deref(sl->rec_file);
 	mem_deref(sl->dnsc);
 	
 }
@@ -1533,9 +2009,17 @@ static void usage(void)
 		   "\t-W <n>        request at most n video streams (default 9)\n"
 		   "\t-R <ms>       tile switching: rotate the requested video\n"
 		   "\t              streams every ms (use with -W < senders)\n"
+		   "\t-F <fps>      fail pairs that receive fewer than fps frames\n"
+		   "\t              per second, measured 3 s after their first\n"
+		   "\t              frame (implies -V, not with -R)\n"
 		   "\t-Y <ms>       start every user's video at the same time,\n"
 		   "\t              ms after start (instead of random 2-7s\n"
 		   "\t              after joining)\n"
+		   "\t-D <file>     record a mosaic Y4M of all decoded video\n"
+		   "\t              (rows: receivers, columns: senders; implies -V)\n"
+		   "\t-T <url>      relay all media via this TURN server\n"
+		   "\t              (url|username|credential, e.g.\n"
+		   "\t              turn:host:3478?transport=tcp|u|p)\n"
 		   "\t-l <file>     log file\n");
 }
 
@@ -1552,7 +2036,7 @@ int main(int argc, char **argv)
 	sftloader->max_vstreams = 9;
 
 	for (;;) {
-		const int c = getopt(argc, argv, "C:c:d:fhi:l:n:P:R:s:S:t:u:vVW:Y:");
+		const int c = getopt(argc, argv, "C:c:D:d:F:fhi:l:n:P:R:s:S:t:T:u:vVW:Y:");
 
 		if (c < 0)
 			break;
@@ -1609,6 +2093,17 @@ int main(int argc, char **argv)
 			sftloader->video_sync_ms = atoi(optarg);
 			break;
 
+		case 'F':
+			sftloader->min_fps = atof(optarg);
+			if (sftloader->min_fps <= 0) {
+				re_fprintf(stderr, "sftloader: -F must be "
+					   "> 0\n");
+				return 2;
+			}
+			sftloader->use_video = true;
+			sftloader->verify_video = true;
+			break;
+
 		case 'R':
 			sftloader->rotate_ms = atoi(optarg);
 			break;
@@ -1624,6 +2119,10 @@ int main(int argc, char **argv)
 
 		case 's':
 			str_dup(&sftloader->sft_url, optarg);
+			break;
+
+		case 'T':
+			str_dup(&sftloader->turn, optarg);
 			break;
 
 		case 'S':
@@ -1642,6 +2141,12 @@ int main(int argc, char **argv)
 			sftloader->use_video = true;
 			break;
 
+		case 'D':
+			str_dup(&sftloader->rec_file, optarg);
+			sftloader->use_video = true;
+			sftloader->verify_video = true;
+			break;
+
 		case 'V':
 			sftloader->use_video = true;
 			sftloader->verify_video = true;
@@ -1650,6 +2155,12 @@ int main(int argc, char **argv)
 		default:
 			break;
 		}
+	}
+
+	if (sftloader->min_fps > 0 && sftloader->rotate_ms) {
+		/* With rotation a pair only gets video part of the time */
+		re_fprintf(stderr, "sftloader: -F can't be used with -R\n");
+		return 2;
 	}
 
 	sftloader->running = true;
@@ -1693,6 +2204,17 @@ int main(int argc, char **argv)
 			goto out;
 		}
 	}
+	if (sftloader->rec_file) {
+		int err = rec_start(sftloader->rec_file);
+
+		if (err) {
+			re_fprintf(stderr, "sftloader: recording to %s "
+				   "failed: %m\n", sftloader->rec_file, err);
+			list_flush(&sftloader->userl);
+			ret = 2;
+			goto out;
+		}
+	}
 	sftloader->t0 = tmr_jiffies();
 	tmr_start(&sftloader->tmr, 500, start_timeout, NULL);
 	
@@ -1701,6 +2223,7 @@ int main(int argc, char **argv)
  out:
 	tmr_cancel(&sftloader->tmr);
 	tmr_cancel(&sftloader->tmr_vreport);
+	rec_stop();
 
 	if (sftloader->logfp != stdout)
 		fclose(sftloader->logfp);
@@ -1718,6 +2241,7 @@ int main(int argc, char **argv)
 	wcall_close();
 
 	vid_verify_free();
+	rec_free();
 
 	mem_deref(sftloader);
 	
