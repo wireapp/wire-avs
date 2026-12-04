@@ -500,15 +500,11 @@ else
 dist: dist_android dist_xc dist_wasm
 endif
 
-# With BORINGSSL_PATH (sftd) only the avscore tarball, for the host arch:
-# the frameworks and libavs.so are for clients, and the osx framework is
-# universal, which a single-arch BoringSSL can't link.
-ifneq ($(BORINGSSL_PATH),)
+# dist_host is for sftd: only the avscore tarball, for the host arch, with
+# or without BORINGSSL_PATH. The frameworks and libavs.so are for clients:
+# the osx framework is universal, which a single-arch BoringSSL can't link,
+# and it doesn't link without WebRTC (HAVE_WEBRTC=, as sftd builds AVS),
+# since ccall.c calls into peerflow.
 dist_host:
 	$(MAKE) avs
 	$(MAKE) $(BUILD_DIST_BASE)/$(HOST_OS)/avscore.tar.bz2
-else ifeq ($(HOST_OS),linux)
-dist_host: dist_linux
-else
-dist_host: dist_osx
-endif
