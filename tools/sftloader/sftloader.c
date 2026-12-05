@@ -1702,9 +1702,6 @@ int main(int argc, char **argv)
 	tmr_cancel(&sftloader->tmr);
 	tmr_cancel(&sftloader->tmr_vreport);
 
-	if (sftloader->logfp != stdout)
-		fclose(sftloader->logfp);
-
 	if (sftloader->use_video) {
 		test_capturer_stop();
 	}
@@ -1718,6 +1715,12 @@ int main(int argc, char **argv)
 	wcall_close();
 
 	vid_verify_free();
+
+	/* Only now: the AVS threads log to it until wcall_close() */
+	if (sftloader->logfp != stdout) {
+		fclose(sftloader->logfp);
+		sftloader->logfp = stdout;
+	}
 
 	mem_deref(sftloader);
 	
