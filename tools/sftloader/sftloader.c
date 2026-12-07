@@ -32,10 +32,11 @@ struct sftloader {
 	bool dtls_pqc;
 	char *turn;             /* -T: relay-only via this TURN server */
 	enum {P2P_OFF = 0, P2P_CALL, P2P_ANSWER} p2p; /* -2 */
-	FILE *p2p_out;          /* -2: outgoing messages (fd 3) */
+	char *ext_peers;        /* -X: conference members outside, raw arg */
+	FILE *p2p_out;          /* -2/-X: outgoing messages (fd 3) */
 	char *audio_play;       /* -a: send this PCM file as audio */
 	char *audio_rec;        /* -A: write received audio to this file */
-	struct mbuf *p2p_in;    /* -2: partial incoming line (stdin) */
+	struct mbuf *p2p_in;    /* -2/-X: partial incoming line (stdin) */
 	bool video_octo;
 	uint32_t max_vstreams; /* video streams requested per receiver */
 	uint32_t rotate_ms;    /* rotate requested streams, 0: off */
@@ -234,10 +235,11 @@ static int send_handler(void *ctx, const char *convid,
 	re_printf("su: %p send_handler: %s / %s\n"
 		  "JSON=%b\n", su, userid_self, clientid_self, data, len);
 
-	/* -2: the peer is outside this process; the harness relays
-	 * one message per line: userid TAB clientid TAB message
+	/* -2/-X: peers outside this process; the harness relays
+	 * one message per line: userid TAB clientid TAB message.
+	 * -X: the users in this process still get it in-process.
 	 */
-	if (sftloader->p2p) {
+	if (sftloader->p2p_out) {
 		if (memchr(data, '\n', len)) {
 			warning("send_handler: message has a newline\n");
 			return EPROTO;
@@ -245,7 +247,8 @@ static int send_handler(void *ctx, const char *convid,
 		re_fprintf(sftloader->p2p_out, "%s\t%s\t%b\n",
 			   userid_self, clientid_self, data, len);
 		fflush(sftloader->p2p_out);
-		return 0;
+		if (sftloader->p2p)
+			return 0;
 	}
 
 	LIST_FOREACH(&sftloader->userl, le) {
@@ -760,6 +763,30 @@ static void req_clients_handler(WUSER_HANDLE wuser,
 
 			json_object_array_add(jclients, jcli);
 		}
+	}
+
+	/* -X: userid:clientid,... */
+	if (sftloader->ext_peers) {
+		char *peers = NULL;
+		char *at = NULL;
+		char *p;
+
+		str_dup(&peers, sftloader->ext_peers);
+		for (p = peers ? strtok_r(peers, ",", &at) : NULL; p;
+		     p = strtok_r(NULL, ",", &at)) {
+			struct json_object *jcli;
+			char *cid = strchr(p, ':');
+
+			if (!cid)
+				continue;
+			*cid++ = '\0';
+			jcli = jzon_alloc_object();
+			jzon_add_str(jcli, "userid", "%s", p);
+			jzon_add_str(jcli, "clientid", "%s", cid);
+			jzon_add_bool(jcli, "in_subconv", true);
+			json_object_array_add(jclients, jcli);
+		}
+		mem_deref(peers);
 	}
 
 	jobj = jzon_alloc_object();
@@ -1737,7 +1764,8 @@ static int sfts_all_from_json(char **dstp, struct json_object *jusr)
  *    "sft_url": "https://sft1[|user|cred]",
  *    "sfts_all": ["https://sft1", ...] | "https://sft1,https://sft2",
  *    "is_federating": true,
- *    "answer_ms": 1000},
+ *    "answer_ms": 1000,
+ *    "audio_play": "a.pcm", "audio_rec": "b.pcm"},
  *   ...
  * ]
  * Only "userid" is mandatory, other fields default to the global
@@ -1830,6 +1858,11 @@ static int load_users_cfg(const char *path)
 			su->duration = (uint32_t)val;
 		if (0 == jzon_int(&val, jusr, "calls") && val > 0)
 			su->ncalls = val;
+		if (jzon_str(jusr, "audio_play") || jzon_str(jusr, "audio_rec")) {
+			wcall_set_audio_files(su->wuser,
+					      jzon_str(jusr, "audio_play"),
+					      jzon_str(jusr, "audio_rec"));
+		}
 
 		re_printf("user[%d]: %s.%s sft=%s all=%s fed=%d answer=%d "
 			  "duration=%u calls=%d\n",
@@ -2015,14 +2048,17 @@ static void sl_destructor(void *arg)
 	mem_deref(sl->rec_file);
 	mem_deref(sl->audio_play);
 	mem_deref(sl->audio_rec);
+	mem_deref(sl->ext_peers);
 	mem_deref(sl->dnsc);
 	
 }
 
-/* -2: one incoming message per line, userid TAB clientid TAB message */
+/* -2/-X: one incoming message per line,
+ * userid TAB clientid TAB message
+ */
 static void p2p_recv_line(char *line)
 {
-	struct sft_user *su;
+	struct le *le;
 	char *userid = line;
 	char *clientid;
 	char *msg;
@@ -2037,14 +2073,18 @@ static void p2p_recv_line(char *line)
 		goto bad;
 	*msg++ = '\0';
 
-	if (!sftloader->userl.head)
-		return;
-	su = sftloader->userl.head->data;
-
 	re_printf("p2p_recv: from %s.%s JSON=%s\n", userid, clientid, msg);
-	wcall_recv_msg(su->wuser, (uint8_t *)msg, strlen(msg), now, now,
-		       sftloader->convid, userid, clientid,
-		       WCALL_CONV_TYPE_ONEONONE, 0);
+
+	/* -2: the one user; -X: every user in this process */
+	LIST_FOREACH(&sftloader->userl, le) {
+		struct sft_user *su = le->data;
+
+		wcall_recv_msg(su->wuser, (uint8_t *)msg, strlen(msg),
+			       now, now, sftloader->convid, userid, clientid,
+			       sftloader->p2p ? WCALL_CONV_TYPE_ONEONONE
+					      : WCALL_CONV_TYPE_CONFERENCE_MLS,
+			       0);
+	}
 	return;
 
  bad:
@@ -2064,11 +2104,13 @@ static void p2p_stdin_handler(int flags, void *arg)
 
 	n = read(STDIN_FILENO, buf, sizeof(buf));
 	if (n <= 0) {
-		/* Harness went away: end the call */
+		struct le *le;
+
+		/* Harness went away: end the calls */
 		re_printf("p2p: stdin closed\n");
 		fd_close(STDIN_FILENO);
-		if (sftloader->userl.head) {
-			struct sft_user *su = sftloader->userl.head->data;
+		LIST_FOREACH(&sftloader->userl, le) {
+			struct sft_user *su = le->data;
 
 			wcall_end(su->wuser, sftloader->convid);
 		}
@@ -2098,7 +2140,7 @@ static int p2p_init(void)
 {
 	sftloader->p2p_out = fdopen(3, "w");
 	if (!sftloader->p2p_out) {
-		re_fprintf(stderr, "sftloader: -2 needs fd 3 open for "
+		re_fprintf(stderr, "sftloader: -2/-X need fd 3 open for "
 			   "outgoing messages\n");
 		return EBADF;
 	}
@@ -2153,6 +2195,9 @@ static void usage(void)
 		   "\t              stdin, one per line:\n"
 		   "\t              userid TAB clientid TAB message\n"
 		   "\t              (needs -i; set the user id with -C)\n"
+		   "\t-X <peers>    conference members outside this process:\n"
+		   "\t              userid:clientid,... Messages go out\n"
+		   "\t              and come in as with -2 (needs -i)\n"
 		   "\t-a <file>     send this audio instead of the test tone:\n"
 		   "\t              raw 16-bit mono PCM, 16 kHz, looped\n"
 		   "\t-A <file>     write received audio to file (same format)\n"
@@ -2174,7 +2219,7 @@ int main(int argc, char **argv)
 	sftloader->max_vstreams = 9;
 
 	for (;;) {
-		const int c = getopt(argc, argv, "2:A:a:C:c:D:d:F:fhi:l:n:P:QR:s:S:t:T:u:vVW:Y:");
+		const int c = getopt(argc, argv, "2:A:a:C:c:D:d:F:fhi:l:n:P:QR:s:S:t:T:u:vVW:X:Y:");
 
 		if (c < 0)
 			break;
@@ -2192,6 +2237,10 @@ int main(int argc, char **argv)
 					   "call or answer\n");
 				return 2;
 			}
+			break;
+
+		case 'X':
+			str_dup(&sftloader->ext_peers, optarg);
 			break;
 
 		case 'a':
@@ -2333,6 +2382,13 @@ int main(int argc, char **argv)
 			sftloader->ncalls = 1;
 	}
 
+	if (sftloader->ext_peers &&
+	    (sftloader->p2p || !sftloader->convid)) {
+		re_fprintf(stderr, "sftloader: -X needs -i <convid> "
+			   "and can't be used with -2\n");
+		return 2;
+	}
+
 	if (sftloader->min_fps > 0 && sftloader->rotate_ms) {
 		/* With rotation a pair only gets video part of the time */
 		re_fprintf(stderr, "sftloader: -F can't be used with -R\n");
@@ -2406,7 +2462,7 @@ int main(int argc, char **argv)
 		ret = 2;
 		goto out;
 	}
-	if (sftloader->p2p && p2p_init()) {
+	if ((sftloader->p2p || sftloader->ext_peers) && p2p_init()) {
 		list_flush(&sftloader->userl);
 		ret = 2;
 		goto out;

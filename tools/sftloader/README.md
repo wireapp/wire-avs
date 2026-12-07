@@ -10,7 +10,9 @@ joins one conference call on one or more SFTs (sftd). Use it for:
 
 All clients share one process. They exchange call messages in-process, so
 no Wire backend is needed, only the SFT(s). Clients talk to the SFTs
-directly. They do not use TURN: no `ice_servers` are sent.
+directly. They do not use TURN: no `ice_servers` are sent (unless `-T`).
+With `-X`, clients outside the process (for example AVS wasm in a
+browser) can join the same conference; see below.
 
 ## Build
 
@@ -46,8 +48,9 @@ missing header.
 | `-Y <ms>` | Start every user's video at the same time, `ms` after sftloader starts |
 | `-Q` | Offer the post-quantum DTLS key exchange X25519MLKEM768 (see below) |
 | `-2 call\|answer` | 1:1 peer-to-peer call (no SFT) with a peer outside this process (see below) |
-| `-a <file>` | Send this audio instead of the test tone: raw 16-bit mono PCM, 16 kHz, looped. One user only |
-| `-A <file>` | Write the received audio to a file, same format. One user only; without `-a`, silence is sent |
+| `-X <peers>` | Conference members outside this process, `userid:clientid,...` (see below) |
+| `-a <file>` | Send this audio instead of the test tone: raw 16-bit mono PCM, 16 kHz, looped. One user only; per user: `audio_play` in `-C` |
+| `-A <file>` | Write the received audio to a file, same format. One user only (per user: `audio_rec` in `-C`); without `-a`, silence is sent |
 | `-l <file>` | Write the AVS/wcall log to a file instead of stdout |
 
 The first user starts the call. The others answer after `answer_ms` (from
@@ -69,6 +72,12 @@ established.
 ]
 ```
 
+- `audio_play` / `audio_rec`: per-user `-a` / `-A` files, so every user can
+  send its own audio and record what it hears:
+
+  ```json
+  {"userid": "usera", "audio_play": "a-send.pcm", "audio_rec": "a-recv.pcm"}
+  ```
 - `duration_ms` (call length, default `-d`) and `calls` (number of calls,
   default `-n`) are per user. A user with `calls` > 1 joins again
   `answer_ms` after leaving, so users leave and join at different times:
@@ -245,6 +254,32 @@ The wire-avs-test repo's `p2p/run.py` uses it for 1:1 interop tests
 each side its own tone
 (`-a` here, an oscillator in the browser), checks the recording (`-A`)
 and reads the DTLS key exchange group from a packet capture.
+
+## External conference members (`-X`)
+
+`-X userid:clientid,...` lets clients outside this process, for example
+AVS wasm in a browser, join the conference of this process's users. The
+messages are relayed as with `-2`: every outgoing message also goes to
+fd 3 (the users in this process still get it in-process), and every line
+read on stdin is delivered to all users here as a conference message:
+
+```
+userid<TAB>clientid<TAB>message
+```
+
+The external members are added to the client list of the MLS epoch
+(`wcall_set_epoch_info`). They must use the same epoch (1) and key as
+sftloader (`c3VwZXJzZWNyZXRrZXkwMA==`), and list sftloader's users in
+their own client list. `-X` needs `-i <convid>` and can't be combined with
+`-2`. When stdin closes, all users leave.
+
+With `-V`, an external member's video isn't stamped. It shows up in the
+report as `VIDEO_RX[...] recv=... from=unknown frames=N` and doesn't fail
+the run.
+
+The wire-avs-test repo's `conf/run.py` uses it: one sftd, the native
+members in one sftloader, AVS wasm in headless Chrome as an extra member,
+a different tone per member (`audio_play`/`audio_rec` in `-C`).
 
 ## Notes
 
