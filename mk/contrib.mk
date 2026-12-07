@@ -67,7 +67,21 @@ CONTRIB_INCLUDE_PATH := $(CONTRIB_BASE)/include
 
 #--- OpenSSL ---
 
-ifneq ($(HAVE_WEBRTC),1)
+ifneq ($(BORINGSSL_PATH),)
+
+# Prebuilt BoringSSL, see BORINGSSL_PATH in target.mk. A build dir that has
+# contrib/openssl installed would put its headers in front of BoringSSL's.
+ifneq ($(wildcard $(BUILD_TARGET)/stamp/openssl),)
+$(error $(BUILD_TARGET) has contrib/openssl from an earlier build; \
+	use another BUILD_BASE or make distclean)
+endif
+
+CONTRIB_OPENSSL_LIBS := -L$(BORINGSSL_LIB_PATH) -lssl -lcrypto
+CONTRIB_OPENSSL_LIB_FILES := \
+	$(BORINGSSL_LIB_PATH)/libssl.a \
+	$(BORINGSSL_LIB_PATH)/libcrypto.a
+
+else ifneq ($(HAVE_WEBRTC),1)
 
 CONTRIB_PARTS += OPENSSL
 
@@ -376,6 +390,9 @@ CONTRIB_LIBRE_LIB_FILES := \
 ifeq ($(HAVE_WEBRTC),1)
 LIBRE_CFLAGS += "-DUSE_BORINGSSL"
 else
+ifneq ($(BORINGSSL_PATH),)
+LIBRE_CFLAGS += "-DUSE_BORINGSSL"
+endif
 CONTRIB_LIBRE_LIBS += $(CONTRIB_OPENSSL_LIBS)
 CONTRIB_LIBRE_LIB_FILES += $(CONTRIB_OPENSSL_LIB_FILES)
 endif
