@@ -16,7 +16,8 @@ export type UserMediaHandler = (
 export type AudioStreamHandler = (
   convid: string,
   stream_id: string,
-  streams: readonly MediaStream[] | null
+  streams: readonly MediaStream[] | null,
+  source?: {trackId: string; userId: string; clientId: string}
 ) => void;
 
 export type VideoStreamHandler = (
@@ -77,8 +78,11 @@ interface PeerConnection {
   iva: Uint8Array;
   ivv: Uint8Array;
   streams: {[ssrc: string]: string};
+  ssrcMids: {[ssrc: string]: string};
   gatherTimer: any;
   audioRate: AudioRate;
+  audioSources?: {[trackId: string]: {userId: string; clientId: string}};
+  audioStreams?: {[trackId: string]: {streamId: string; streams: readonly MediaStream[]; track: MediaStreamTrack}};
 }
 
 /* State of adaptAudioBitrate for a connection */
@@ -100,6 +104,7 @@ let em_module: any;
 let logFn: WcallLogHandler | null = null;
 let userMediaHandler: UserMediaHandler | null = null;
 let audioStreamHandler: AudioStreamHandler | null = null;
+let includeAudioSource = false;
 let videoStreamHandler: VideoStreamHandler | null = null;
 let insertableLegacy: boolean = false;
 let insertableStreams: boolean = false;
@@ -118,6 +123,7 @@ const workerContent = `
 var coders = {};
 
 const HDR_VERSION = 0;
+const AUDIO_SOURCE_INTERVAL_MS = 1000;
 
 /*
 Header
@@ -542,6 +548,24 @@ function decryptFrame(track_id, coder, rtcFrame, controller) {
   )
   .then(function(decdata){
     rtcFrame.data = decdata;
+    // Publish sender identity only after the frame has authenticated successfully.
+    if (!isVideo && track_id) {
+      const identities = coder.audio.sourceIdentities || (coder.audio.sourceIdentities = Object.create(null));
+      const identity = JSON.stringify([uinfo.userid, uinfo.clientid]);
+      const previous = identities[track_id];
+      const now = performance.now();
+      if ((!previous || previous.identity !== identity) &&
+          (!previous || now - previous.postedAt >= AUDIO_SOURCE_INTERVAL_MS)) {
+        identities[track_id] = {identity: identity, postedAt: now};
+        postMessage({
+          op: "audioSource",
+          self: coder.self,
+          track_id: track_id,
+          userid: uinfo.userid,
+          clientid: uinfo.clientid,
+        });
+      }
+    }
     controller.enqueue(rtcFrame);
     if (isVideo && !uinfo.first_succ_video) {
       doLog("frame_dec: decrypt: first frame decrypted type: video uid: " +
@@ -672,7 +696,7 @@ onmessage = async (event) => {
            return;
        }
 
-       setupReceiver(readableStream, writableStream, coder, null);
+       setupReceiver(readableStream, writableStream, coder, event.data.track_id);
    }
    else if (op === 'setMediaKey') {
        const {index, current, key} = event.data;
@@ -712,6 +736,21 @@ onmessage = async (event) => {
 };
 `
 
+function assignVideoTrack(pc: PeerConnection, user: UserInfo, trackId: string) {
+  for (const key of Object.keys(pc.users)) {
+    const other = pc.users[key];
+    if (other !== user && (other.video_track_id === trackId ||
+        (other.userid === user.userid && other.clientid === user.clientid))) {
+      other.video_track_id = '0';
+      other.frame_width = other.frame_height = 0;
+    }
+  }
+  if (user.video_track_id !== trackId) {
+    user.frame_width = user.frame_height = 0;
+  }
+  user.video_track_id = trackId;
+}
+
 function callStreamHandler(pc: PeerConnection,
                            userid: string,
                            clientid: string,
@@ -743,7 +782,7 @@ function callStreamHandler(pc: PeerConnection,
         pc_log(LOG_LEVEL_INFO, `vsh: id:${track.id} looking for: ${track_id}`);
         if (track.id === track_id) {
             if (uinfo) {
-                uinfo.video_track_id = track_id
+                assignVideoTrack(pc, uinfo, track_id);
             }
           let stream = new MediaStream([trans.receiver.track]);
           if (videoStreamHandler) {
@@ -757,13 +796,17 @@ function callStreamHandler(pc: PeerConnection,
       });
     } else {
       const label = pc.streams[ssrc];
+      const mid = pc.ssrcMids[ssrc];
       pc.rtc.getTransceivers().forEach(trans => {
         const track = trans.receiver.track;
-        pc_log(LOG_LEVEL_INFO, `vsh: label:${track.label} id:${track.id} looking for: ${label}`);
+        pc_log(LOG_LEVEL_INFO, `vsh: label:${track.label} id:${track.id} mid:${trans.mid} looking for: ${label} mid:${mid}`);
 
-        if (track.id === label) {
+        // Find the transceiver by the m-section of the ssrc. The remote
+        // track id from the SDP msid is not reliable: newer Chrome
+        // (161+) gives remote tracks a random id.
+        if ((mid !== undefined && trans.mid === mid) || track.id === label) {
           if (uinfo) {
-              uinfo.video_track_id = track.id;
+              assignVideoTrack(pc, uinfo, track.id);
           }
           let stream = new MediaStream([trans.receiver.track]);
           if (videoStreamHandler) {
@@ -798,6 +841,13 @@ function createWorker() {
     else if (op === 'log') {
       const {level, logString} = event.data;
       pc_log(level, logString);
+    }
+    else if (op === 'audioSource') {
+      const {track_id, userid, clientid} = event.data;
+      const pcs = connectionsStore.getPeerConnectionBySelf(self);
+      for (const pc of pcs) {
+        updateAudioSource(pc, track_id, userid, clientid);
+      }
     }
     else if (op === 'setvstream') {
       const {userid, clientid, ssrc, track_id} = event.data;
@@ -1671,6 +1721,7 @@ function pc_New(self: number, convidPtr: number,
       rtt: 0
     },
     streams: {},
+    ssrcMids: {},
     gatherTimer: null,
     audioRate: {
       ts: 0,
@@ -1758,12 +1809,27 @@ function pc_Create(hnd: number, privacy: number, conv_type: number) {
       if (event.track.kind == "audio")
           setAudioJitterBufferMin(pc, event.receiver);
 
+      if (event.track.kind === 'audio') {
+          delete pc.audioSources?.[event.track.id];
+          event.track.addEventListener('ended', () => {
+              delete pc.audioSources?.[event.track.id];
+          }, {once: true});
+      }
+
       if (event.track.kind == "audio" && audioStreamHandler) {
+          const streamId = hnd.toString() + label;
+          if (includeAudioSource) {
+              const audioStreams = pc.audioStreams || {};
+              audioStreams[event.track.id] = {streamId, streams: event.streams, track: event.track};
+              pc.audioStreams = audioStreams;
+          }
           pc_log(LOG_LEVEL_INFO, `onTrack: calling ash(${pc.convid.substring(0,8)}, ${label}) with ${event.streams.length} streams`);
-          audioStreamHandler(
-              pc.convid,
-              hnd.toString() + label,
-              event.streams);
+          const source = includeAudioSource && pc.conv_type !== CONV_TYPE_CONFERENCE &&
+              pc.remote_userid && pc.remote_clientid
+              ? {trackId: event.track.id, userId: pc.remote_userid, clientId: pc.remote_clientid}
+              : undefined;
+          if (source) audioStreamHandler(pc.convid, streamId, event.streams, source);
+          else audioStreamHandler(pc.convid, streamId, event.streams);
       }
       if (event.track.kind == "video" && videoStreamHandler) {
           let userid = pc.remote_userid;
@@ -2153,6 +2219,7 @@ function setupReceiverTransform(pc: PeerConnection, receiver: any) {
   worker.postMessage({
     op: 'setupReceiver',
     self: pc.self,
+    track_id: receiver.track.id,
     readableStream,
     writableStream,
   }, [readableStream, writableStream]);
@@ -2347,6 +2414,13 @@ function pc_RemoveUserInfo(hnd: number, labelPtr: number) {
     return;
   }
   if (pc.users.hasOwnProperty(label)) {
+    const audioStreams = pc.audioStreams || {};
+    for (const trackId of Object.keys(audioStreams)) {
+      if (audioStreams[trackId].streamId === hnd.toString() + label) {
+        delete audioStreams[trackId];
+        delete pc.audioSources?.[trackId];
+      }
+    }
     if (audioStreamHandler) {
       pc_log(LOG_LEVEL_INFO, `pcRemoveUserInfo: calling ash(${pc.convid.substring(0,8)}, ${label}) with 0 streams`);
       audioStreamHandler(pc.convid, hnd.toString() + label, null);
@@ -2359,13 +2433,26 @@ function pc_RemoveUserInfo(hnd: number, labelPtr: number) {
 function extractSSRCs(pc: PeerConnection,
                       sdp: string) {
 
+  let mid: string | null = null;
+
   sdp.split('\r\n').forEach(l => {
+    if (l.startsWith('m=')) {
+      mid = null;
+      return;
+    }
+    const mm = l.match(/^a=mid:(.*)/);
+    if (mm) {
+      mid = mm[1];
+      return;
+    }
     let m = l.match(/a=ssrc:(\d+) msid:(.*) (.*)/)
     if (m) {
       let ssrc = m[1];
       let label = m[3];
 
       pc.streams[ssrc] = label;
+      if (mid !== null)
+        pc.ssrcMids[ssrc] = mid;
     }
   });
 }
@@ -2611,6 +2698,11 @@ function pc_SetRemoteUserClientId(
 
   pc.remote_userid = em_module.UTF8ToString(useridPtr);
   pc.remote_clientid = em_module.UTF8ToString(clientidPtr);
+  if (includeAudioSource && pc.conv_type !== CONV_TYPE_CONFERENCE && pc.remote_userid && pc.remote_clientid) {
+    for (const trackId of Object.keys(pc.audioStreams || {})) {
+      updateAudioSource(pc, trackId, pc.remote_userid, pc.remote_clientid);
+    }
+  }
 }
 
 /* Data Channel related */
@@ -2765,8 +2857,24 @@ function pc_IsConferenceCallingSupported() {
   return insertableStreams || insertableLegacy;
 }
 
-function pc_SetAudioStreamHandler(ash: AudioStreamHandler) {
+function updateAudioSource(pc: PeerConnection, trackId: string, userId: string, clientId: string) {
+  const sources = pc.audioSources ??= {};
+  for (const oldTrackId of Object.keys(sources)) {
+    const source = sources[oldTrackId];
+    if (oldTrackId !== trackId && source.userId === userId && source.clientId === clientId) {
+      delete sources[oldTrackId];
+    }
+  }
+  sources[trackId] = {userId, clientId};
+  const audio = pc.audioStreams && pc.audioStreams[trackId];
+  if (includeAudioSource && audioStreamHandler && pc.rtc && audio && audio.track.readyState !== 'ended') {
+    audioStreamHandler(pc.convid, audio.streamId, audio.streams, {trackId, userId, clientId});
+  }
+}
+
+function pc_SetAudioStreamHandler(ash: AudioStreamHandler, withSource: boolean = false) {
   audioStreamHandler = ash;
+  includeAudioSource = withSource;
 }
 
 function pc_SetVideoStreamHandler(vsh: VideoStreamHandler) {
@@ -2912,7 +3020,19 @@ function pc_GetLocalStats(hnd: number) {
         }
 
         // Ignore `priority` as browsers may report values exceeding the AVS JSON decoder range.
-        report += JSON.stringify(stat, (key, value) => key === 'priority' ? undefined : value);
+        let enriched = stat;
+        if (stat.type === 'inbound-rtp' && stat.trackIdentifier) {
+          const user = stat.kind === 'video'
+            ? uinfo_from_video_track_id(pc, stat.trackIdentifier) : null;
+          const source = user ? {userId: user.userid, clientId: user.clientid}
+            : stat.kind === 'audio' ? pc.audioSources?.[stat.trackIdentifier] : undefined;
+          const direct = pc.conv_type === CONV_TYPE_ONEONONE && pc.remote_userid &&
+            pc.remote_userid !== 'sft' && pc.remote_clientid
+            ? {userId: pc.remote_userid, clientId: pc.remote_clientid} : undefined;
+          const identity = source ?? direct;
+          enriched = {...stat, avsUserId: identity?.userId, avsClientId: identity?.clientId};
+        }
+        report += JSON.stringify(enriched, (key, value) => key === 'priority' ? undefined : value);
         report += ',';
       })
       // remove tailing ',' if any

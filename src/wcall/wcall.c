@@ -239,6 +239,10 @@ struct wcall {
 
 	int state; /* wcall state */
 	bool disable_audio;
+
+	/* Conference call starter, as last reported by the icall */
+	char *starter_userid;
+	char *starter_clientid;
 	
 	struct le le;
 };
@@ -622,6 +626,18 @@ static void icall_vstate_handler(struct icall *icall, const char *userid, const 
 static void icall_audiocbr_handler(struct icall *icall, const char *userid,
 	const char *clientid, int enabled, void *arg); 
 
+static void wcall_set_starter(struct wcall *wcall,
+			      const char *userid, const char *clientid)
+{
+	wcall->starter_userid = mem_deref(wcall->starter_userid);
+	wcall->starter_clientid = mem_deref(wcall->starter_clientid);
+
+	if (userid)
+		str_dup(&wcall->starter_userid, userid);
+	if (clientid)
+		str_dup(&wcall->starter_clientid, clientid);
+}
+
 static void icall_start_handler(struct icall *icall,
 				uint32_t msg_time,
 				const char *userid_sender,
@@ -635,12 +651,16 @@ static void icall_start_handler(struct icall *icall,
 	struct calling_instance *inst = wcall ? wcall->inst : NULL;
 	int ct = WCALL_CONV_TYPE_ONEONONE;
 
-	(void)clientid_sender;
-
 	if (!WCALL_VALID(wcall)) {
 		warning("wcall(%p): icall_start_handler: invalid wcall "
 			"inst=%p\n", wcall, inst);
 		return;
+	}
+
+	/* Conference calls report the starter, kept for reject */
+	if (conv_type == ICALL_CONV_TYPE_CONFERENCE ||
+	    conv_type == ICALL_CONV_TYPE_CONFERENCE_MLS) {
+		wcall_set_starter(wcall, userid_sender, clientid_sender);
 	}
 
 	set_state(wcall, WCALL_STATE_INCOMING);
@@ -961,14 +981,14 @@ static void call_group_change_json(struct calling_instance *inst,
 
 		info(APITAG "wcall(%p): group_chg_jsonh: %s\n",
 		     wcall, anon_json);
-		mem_deref(anon_json);
-		
+
 		inst->group.json.chgh(wcall->convid,
 				      mjson,
 				      inst->group.json.arg);
 		info(APITAG "wcall(%p): group_chg_jsonh took %llu ms\n",
 		     wcall, tmr_jiffies() - now);
 	}
+	mem_deref(anon_json);
 	mem_deref(mjson);
 }
 
@@ -1350,7 +1370,9 @@ static void enter_normal_state(struct calling_instance *inst)
 }
 
 
-static void icall_leave_handler(struct icall* icall, int reason, uint32_t msg_time, void *arg)
+static void icall_leave_handler(struct icall* icall, int reason, uint32_t msg_time,
+				const char *userid, const char *clientid,
+				void *arg)
 {
 	struct wcall *wcall = arg;
 	struct calling_instance *inst = wcall ? wcall->inst : NULL;
@@ -1362,6 +1384,10 @@ static void icall_leave_handler(struct icall* icall, int reason, uint32_t msg_ti
 			"inst=%p\n", wcall, inst);
 		return;
 	}
+
+	/* Keep the starter for a later reject */
+	if (userid)
+		wcall_set_starter(wcall, userid, clientid);
 
 	if (wcall_is_test(wcall))
 		tmr_cancel(&wcall->test_tmr);
@@ -1452,8 +1478,13 @@ static void icall_leave_handler(struct icall* icall, int reason, uint32_t msg_ti
 		     wcall, inst->closeh, wcall_state_name(wcall->state),
 		     wcall_reason_name(reason));
 
+		/* Report the call starter if known, otherwise self */
+		if (!userid) {
+			userid = inst->userid;
+			clientid = inst->clientid;
+		}
 		inst->closeh(wreason, wcall->convid, msg_time,
-			     inst->userid, inst->clientid, inst->arg);
+			     userid, clientid, inst->arg);
 		info(APITAG "wcall(%p): icall_leave_handler: "
 		     "closeh took %llu ms\n",
 		     wcall, tmr_jiffies() - now);
@@ -1773,6 +1804,8 @@ static void destructor(void *arg)
 
 	mem_deref(wcall->icall);
 	mem_deref(wcall->convid);
+	mem_deref(wcall->starter_userid);
+	mem_deref(wcall->starter_clientid);
 
 	info("wcall(%p): dtor -- done\n", wcall);
 }
@@ -1855,25 +1888,78 @@ static void icall_quality_handler(struct icall *icall,
 	json_object_object_add(jobj, "jitter", jitter_jobj);
 
 	struct json_object *connection_jobj = json_object_new_object();
+	/* Preserve the original candidate protocol for existing clients. */
 	json_object_object_add(connection_jobj, "protocol",
-				json_object_new_string(stats_proto_name(stats.proto)));
+				json_object_new_string(stats_proto_name(stats.legacy_local_proto)));
 	json_object_object_add(connection_jobj, "candidate",
-				json_object_new_string(stats_cand_name(stats.cand)));
+				json_object_new_string(stats_cand_name(stats.local_cand)));
+	json_object_object_add(connection_jobj, "local_proto",
+		json_object_new_string(stats_proto_name(stats.local_proto)));
+	json_object_object_add(connection_jobj, "local_cand",
+		json_object_new_string(stats_cand_name(stats.local_cand)));
+	json_object_object_add(connection_jobj, "remote_proto",
+		json_object_new_string(stats_proto_name(stats.remote_proto)));
+	json_object_object_add(connection_jobj, "remote_cand",
+		json_object_new_string(stats_cand_name(stats.remote_cand)));
 	json_object_object_add(jobj, "connection", connection_jobj);
 
 	json_object_object_add(jobj, "peer",
 				json_object_new_string(peer_to_str(peer)));
 
+	/* Keep TX objects present even before measurements are available. */
+	struct json_object *tx = json_object_new_object();
+	struct json_object *rx = json_object_new_object();
+	struct json_object *tx_audio = json_object_new_object();
+	struct json_object *tx_video = json_object_new_object();
+	json_object_object_add(tx_audio, "bitrate", json_object_new_double(stats.tx_audio.bitrate));
+	json_object_object_add(tx_audio, "jitter", json_object_new_double(stats.tx_audio.jitter));
+	json_object_object_add(tx_audio, "loss", json_object_new_double(stats.tx_audio.loss));
+	json_object_object_add(tx_video, "bitrate", json_object_new_double(stats.tx_video.bitrate));
+	json_object_object_add(tx_video, "jitter", json_object_new_double(stats.tx_video.jitter));
+	json_object_object_add(tx_video, "loss", json_object_new_double(stats.tx_video.loss));
+	json_object_object_add(tx_video, "width", json_object_new_int(stats.tx_video.width));
+	json_object_object_add(tx_video, "height", json_object_new_int(stats.tx_video.height));
+	json_object_object_add(tx_video, "fps", json_object_new_double(stats.tx_video.fps));
+	json_object_object_add(tx, "audio", tx_audio);
+	json_object_object_add(tx, "video", tx_video);
+	struct json_object *rx_audio = json_object_new_array();
+	struct json_object *rx_video = json_object_new_array();
+	if (stats.rx_tracks) {
+		struct le *le;
+		LIST_FOREACH(stats.rx_tracks, le) {
+			const struct stats_rx_track *track = le->data;
+			struct json_object *item = json_object_new_object();
+			json_object_object_add(item, "trackId", json_object_new_string(track->track_id ? track->track_id : track->id));
+			json_object_object_add(item, "userId", track->user_id ? json_object_new_string(track->user_id) : NULL);
+			json_object_object_add(item, "clientId", track->client_id ? json_object_new_string(track->client_id) : NULL);
+			json_object_object_add(item, "bitrate", json_object_new_double(track->media.bitrate));
+			json_object_object_add(item, "jitter", json_object_new_double(track->media.jitter));
+			json_object_object_add(item, "loss", json_object_new_double(track->media.loss));
+			if (track->video) {
+				json_object_object_add(item, "width", json_object_new_int(track->media.width));
+				json_object_object_add(item, "height", json_object_new_int(track->media.height));
+				json_object_object_add(item, "fps", json_object_new_double(track->media.fps));
+			}
+			json_object_array_add(track->video ? rx_video : rx_audio, item);
+		}
+	}
+	json_object_object_add(rx, "audio", rx_audio);
+	json_object_object_add(rx, "video", rx_video);
+	json_object_object_add(jobj, "tx", tx);
+	json_object_object_add(jobj, "rx", rx);
+
 	if (jzon_encode(&quality_info, jobj)) {
 		warning("wcall(%p): can not generate quality information\n", wcall);
-		quality_info = "{}";
+		mem_deref(jobj);
+		mem_deref(quality_info);
+		return;
 	}
 
-	info(APITAG "wcall(%p): calling netqh:%p %s.%s quality: %s\n",
+	info(APITAG "wcall(%p): calling netqh:%p %s.%s quality: %d\n",
 				  wcall, inst->quality.netqh,
 				  anon_id(userid_anon, userid),
 				  anon_client(clientid_anon, clientid),
-				  quality_info);
+				  quality);
 
 	info(APITAG "wcall(%p): Packets per sec {audio: {tx: %d, rx: %d}, audio lost: {tx: %d, rx: %d} "
 				"video: {tx: %d, rx: %d}, video lost: {tx: %d, rx: %d}}\n",
@@ -3822,9 +3908,14 @@ int wcall_i_reject(struct wcall *wcall)
 			     wcall, inst->closeh, wcall_state_name(wcall->state),
 			     wcall_reason_name(reason));
 
+			/* Report the call starter if known, otherwise self */
 			inst->closeh(reason, wcall->convid,
-				ECONN_MESSAGE_TIME_UNKNOWN, inst->userid,
-				inst->clientid, inst->arg);
+				ECONN_MESSAGE_TIME_UNKNOWN,
+				wcall->starter_userid ?
+					wcall->starter_userid : inst->userid,
+				wcall->starter_userid ?
+					wcall->starter_clientid : inst->clientid,
+				inst->arg);
 			info(APITAG "wcall(%p): wcall_reject: closeh took %llu ms\n",
 			     wcall, tmr_jiffies() - now);
 		}

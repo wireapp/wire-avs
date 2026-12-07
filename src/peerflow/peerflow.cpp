@@ -239,7 +239,7 @@ struct peerflow {
 	struct tmr tmr_stats;
 	struct tmr tmr_aulevel;
 	struct tmr tmr_gather;
-	wire::NetStatsCallback *netStatsCb;
+	webrtc::scoped_refptr<wire::NetStatsCallback> netStatsCb;
 	std::string remoteSdp;
 	bool selective_audio;
 	bool selective_video;
@@ -1901,8 +1901,10 @@ public:
 
 		case webrtc::PeerConnectionInterface::PeerConnectionState::kClosed:
 		{
-			wire::CallStatsCallback *cb = new wire::CallStatsCallback(pf_);
-                        pf_->peerConn->GetStats(cb);
+			webrtc::scoped_refptr<wire::CallStatsCallback> cb =
+				webrtc::make_ref_counted<wire::CallStatsCallback>(pf_);
+
+			pf_->peerConn->GetStats(cb.get());
 				
 			send_close(pf_, 0);
 		}
@@ -2838,9 +2840,23 @@ static int create_pf(struct peerflow *pf)
 	if (pf->call_type == ICALL_CALL_TYPE_VIDEO ||
 	    pf->vstate != ICALL_VIDEO_STATE_STOPPED) {
 
-		pf->video.track = factory->CreateVideoTrack(
-			 g_pf.video.src,
-			 "vtrack");
+		if (capture_source_stamp_enabled()) {
+			/* Test mode: tag sinks with the local user */
+			webrtc::scoped_refptr<wire::TaggedCaptureSource> tsrc =
+				webrtc::make_ref_counted<wire::TaggedCaptureSource>(
+					g_pf.video.src.get(),
+					pf->userid_self,
+					pf->clientid_self);
+
+			pf->video.track = factory->CreateVideoTrack(
+				 tsrc,
+				 "vtrack");
+		}
+		else {
+			pf->video.track = factory->CreateVideoTrack(
+				 g_pf.video.src,
+				 "vtrack");
+		}
 
 		pf->video.track->set_enabled(true);
 		if (pf->conv_type == ICALL_CONV_TYPE_ONEONONE) {
@@ -2882,12 +2898,14 @@ static void pf_destructor(void *arg)
 		pf->pstn_adm = NULL;
 	}
 
-	pf->netStatsCb->setActive(false);
+	if (pf->netStatsCb)
+		pf->netStatsCb->setActive(false);
 	tmr_cancel(&pf->tmr_stats);
 	tmr_cancel(&pf->tmr_aulevel);
 	tmr_cancel(&pf->tmr_gather);
 
-	delete pf->netStatsCb;
+	/* A pending GetStats holds its own reference, it is deleted
+	 * when the last one goes */
 	pf->netStatsCb = NULL;
 	delete pf->recv_delay;
 	pf->recv_delay = NULL;
@@ -2996,16 +3014,20 @@ static void timer_stats(void *arg)
 		std::shared_ptr<RedState> rs = red_state_find(pf->red_id);
 		int red = rs ? rs->on.load() : -1;
 		int rtt = pf->netStatsCb->pairRttMs();
+		int rtcp_rtt = pf->netStatsCb->remoteRttMs();
+		int delay = pf->recv_delay->excessMs(tmr_jiffies());
 
 		pf->netStatsCb->setSendRed(red >= 0 ? red
 					   : audio_send_red(trxs));
-		if (rs)
+		if (rs) {
 			rs->pair_rtt_ms = rtt;
-		pf_update_ice_slow(pf, rtt, pf->netStatsCb->remoteRttMs(),
-				   pf->netStatsCb->pairBweKbps(),
-				   pf->recv_delay->excessMs(tmr_jiffies()));
+			rs->rtcp_rtt_ms = rtcp_rtt;
+			rs->recv_delay_ms = delay;
+		}
+		pf_update_ice_slow(pf, rtt, rtcp_rtt,
+				   pf->netStatsCb->pairBweKbps(), delay);
 	}
-	pf->peerConn->GetStats(pf->netStatsCb);
+	pf->peerConn->GetStats(pf->netStatsCb.get());
 
  out:
 	tmr_start(&pf->tmr_stats, TMR_STATS_INTERVAL, timer_stats, pf);
@@ -3293,8 +3315,11 @@ int peerflow_alloc(struct iflow		**flowp,
 	list_append(&g_pf.pfl, &pf->le, pf);
 	lock_rel(g_pf.lock);
 
-	pf->netStatsCb = new wire::NetStatsCallback(pf, pf->stats);
-	pf->recv_delay = new wire::RecvDelay();
+	pf->netStatsCb = webrtc::make_ref_counted<wire::NetStatsCallback>(
+		pf, pf->stats);
+	pf->recv_delay = new wire::RecvDelay(
+		conv_type != ICALL_CONV_TYPE_CONFERENCE
+		&& conv_type != ICALL_CONV_TYPE_CONFERENCE_MLS);
 
 	tmr_start(&pf->tmr_stats, TMR_STATS_INTERVAL, timer_stats, pf);
 	tmr_start(&pf->tmr_aulevel, TMR_AULEVEL_INTERVAL, timer_aulevel, pf);
@@ -4051,6 +4076,111 @@ void peerflow_stop_media(struct iflow *iflow)
 }
 
 
+/* Test hook, see peerflow_set_render_tap */
+static struct {
+	peerflow_render_tap_h *taph;
+	void *arg;
+} g_render_tap = {NULL, NULL};
+
+void peerflow_set_render_tap(peerflow_render_tap_h *taph, void *arg)
+{
+	g_render_tap.arg = arg;
+	g_render_tap.taph = taph;
+}
+
+void peerflow_render_tap(struct peerflow *pf,
+			 const struct avs_vidframe *frame,
+			 const char *userid_remote,
+			 const char *clientid_remote)
+{
+	char uid[128];
+	char cid[128];
+
+	if (!g_render_tap.taph || !pf)
+		return;
+
+	peerflow_test_resolve_self(pf->userid_self, pf->clientid_self,
+				   uid, sizeof(uid), cid, sizeof(cid));
+
+	g_render_tap.taph(frame,
+			  uid, cid,
+			  userid_remote, clientid_remote,
+			  g_render_tap.arg);
+}
+
+/* hashed -> real self ids, see peerflow_test_register_self. Entries are
+ * kept for the lifetime of the process (test only, a few per call).
+ */
+struct self_alias {
+	struct self_alias *next;
+	char *userid_hash;
+	char *clientid_hash;
+	char *userid_real;
+	char *clientid_real;
+};
+
+static struct {
+	pthread_mutex_t lock;
+	struct self_alias *head;
+} g_self_alias = {PTHREAD_MUTEX_INITIALIZER, NULL};
+
+void peerflow_test_register_self(const char *userid_hash,
+				 const char *clientid_hash,
+				 const char *userid_real,
+				 const char *clientid_real)
+{
+	struct self_alias *sa;
+
+	if (!g_render_tap.taph && !capture_source_stamp_enabled())
+		return;
+
+	if (!userid_hash || !clientid_hash || !userid_real || !clientid_real)
+		return;
+
+	pthread_mutex_lock(&g_self_alias.lock);
+	for (sa = g_self_alias.head; sa; sa = sa->next) {
+		if (streq(sa->userid_hash, userid_hash) &&
+		    streq(sa->clientid_hash, clientid_hash))
+			break;
+	}
+	if (!sa) {
+		sa = (struct self_alias *)calloc(1, sizeof(*sa));
+		if (sa) {
+			sa->userid_hash = strdup(userid_hash);
+			sa->clientid_hash = strdup(clientid_hash);
+			sa->userid_real = strdup(userid_real);
+			sa->clientid_real = strdup(clientid_real);
+			sa->next = g_self_alias.head;
+			g_self_alias.head = sa;
+		}
+	}
+	pthread_mutex_unlock(&g_self_alias.lock);
+}
+
+void peerflow_test_resolve_self(const char *userid, const char *clientid,
+				char *userid_out, size_t userid_sz,
+				char *clientid_out, size_t clientid_sz)
+{
+	struct self_alias *sa;
+
+	str_ncpy(userid_out, userid ? userid : "", userid_sz);
+	str_ncpy(clientid_out, clientid ? clientid : "", clientid_sz);
+
+	if (!userid || !clientid)
+		return;
+
+	pthread_mutex_lock(&g_self_alias.lock);
+	for (sa = g_self_alias.head; sa; sa = sa->next) {
+		if (streq(sa->userid_hash, userid) &&
+		    streq(sa->clientid_hash, clientid)) {
+			str_ncpy(userid_out, sa->userid_real, userid_sz);
+			str_ncpy(clientid_out, sa->clientid_real, clientid_sz);
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_self_alias.lock);
+}
+
 int peerflow_get_userid_for_ssrc(struct peerflow* pf,
 				 uint32_t csrc,
 				 bool video,
@@ -4139,7 +4269,7 @@ int peerflow_get_stats(struct iflow *flow,
 		return EINVAL;
 	}
 
-	err = stats_get_report(pf->stats, stats);
+	err = stats_get_report_snapshot(pf->stats, stats);
 	
 	return err;
 }

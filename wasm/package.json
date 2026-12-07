@@ -16,6 +16,7 @@
   ],
   "license": "GPL-3.0",
   "main": "dist/avs_wcall.js",
+  "types": "dist/avs_wcall.d.ts",
   "name": "@wireapp/avs",
   "repository": "https://github.com/wireapp/wire-avs",
   "publishConfig": {
@@ -25,7 +26,8 @@
   },
   "scripts": {
     "prepack": "prettier -w src/avs_wcall.ts && tsc && cp src/*.js src/*.d.ts dist/",
-    "test": "karma start"
+    "test": "karma start",
+    "test:audio-source": "node --test test/audioSource.test.cjs"
   },
   "version": "0.0.0"
 }
