@@ -17,9 +17,6 @@
 */
 
 #include <string.h>
-#ifdef HAVE_CRYPTOBOX
-#include <sodium.h>
-#endif
 #include <re.h>
 #include "avs_base.h"
 #include "avs_log.h"
@@ -35,11 +32,7 @@ static void destructor(void *arg)
 
 	/* wipe the data */
 	if (vec->bytes && vec->len)
-#ifdef HAVE_CRYPTOBOX
-		sodium_memzero(vec->bytes, vec->len);
-#else
 		memset(vec->bytes, 0, vec->len);
-#endif
 
 	mem_deref(vec->bytes);
 }
