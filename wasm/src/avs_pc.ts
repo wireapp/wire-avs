@@ -78,6 +78,7 @@ interface PeerConnection {
   iva: Uint8Array;
   ivv: Uint8Array;
   streams: {[ssrc: string]: string};
+  ssrcMids: {[ssrc: string]: string};
   gatherTimer: any;
   audioRate: AudioRate;
   audioSources?: {[trackId: string]: {userId: string; clientId: string}};
@@ -795,11 +796,15 @@ function callStreamHandler(pc: PeerConnection,
       });
     } else {
       const label = pc.streams[ssrc];
+      const mid = pc.ssrcMids[ssrc];
       pc.rtc.getTransceivers().forEach(trans => {
         const track = trans.receiver.track;
-        pc_log(LOG_LEVEL_INFO, `vsh: label:${track.label} id:${track.id} looking for: ${label}`);
+        pc_log(LOG_LEVEL_INFO, `vsh: label:${track.label} id:${track.id} mid:${trans.mid} looking for: ${label} mid:${mid}`);
 
-        if (track.id === label) {
+        // Find the transceiver by the m-section of the ssrc. The remote
+        // track id from the SDP msid is not reliable: newer Chrome
+        // (161+) gives remote tracks a random id.
+        if ((mid !== undefined && trans.mid === mid) || track.id === label) {
           if (uinfo) {
               assignVideoTrack(pc, uinfo, track.id);
           }
@@ -1716,6 +1721,7 @@ function pc_New(self: number, convidPtr: number,
       rtt: 0
     },
     streams: {},
+    ssrcMids: {},
     gatherTimer: null,
     audioRate: {
       ts: 0,
@@ -2427,13 +2433,26 @@ function pc_RemoveUserInfo(hnd: number, labelPtr: number) {
 function extractSSRCs(pc: PeerConnection,
                       sdp: string) {
 
+  let mid: string | null = null;
+
   sdp.split('\r\n').forEach(l => {
+    if (l.startsWith('m=')) {
+      mid = null;
+      return;
+    }
+    const mm = l.match(/^a=mid:(.*)/);
+    if (mm) {
+      mid = mm[1];
+      return;
+    }
     let m = l.match(/a=ssrc:(\d+) msid:(.*) (.*)/)
     if (m) {
       let ssrc = m[1];
       let label = m[3];
 
       pc.streams[ssrc] = label;
+      if (mid !== null)
+        pc.ssrcMids[ssrc] = mid;
     }
   });
 }
