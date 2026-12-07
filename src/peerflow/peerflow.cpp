@@ -218,7 +218,7 @@ struct peerflow {
 	struct tmr tmr_stats;
 	struct tmr tmr_aulevel;
 	struct tmr tmr_gather;
-	wire::NetStatsCallback *netStatsCb;
+	webrtc::scoped_refptr<wire::NetStatsCallback> netStatsCb;
 	std::string remoteSdp;
 	bool selective_audio;
 	bool selective_video;
@@ -1286,8 +1286,10 @@ public:
 			
 		case webrtc::PeerConnectionInterface::PeerConnectionState::kClosed:
 		{
-			wire::CallStatsCallback *cb = new wire::CallStatsCallback(pf_);
-                        pf_->peerConn->GetStats(cb);
+			webrtc::scoped_refptr<wire::CallStatsCallback> cb =
+				webrtc::make_ref_counted<wire::CallStatsCallback>(pf_);
+
+			pf_->peerConn->GetStats(cb.get());
 				
 			send_close(pf_, 0);
 		}
@@ -2193,12 +2195,14 @@ static void pf_destructor(void *arg)
 
 	debug("pf(%p): destructor\n", pf);
 
-	pf->netStatsCb->setActive(false);
+	if (pf->netStatsCb)
+		pf->netStatsCb->setActive(false);
 	tmr_cancel(&pf->tmr_stats);
 	tmr_cancel(&pf->tmr_aulevel);
 	tmr_cancel(&pf->tmr_gather);
 
-	delete pf->netStatsCb;
+	/* A pending GetStats holds its own reference, it is deleted
+	 * when the last one goes */
 	pf->netStatsCb = NULL;
 
 	tmr_cancel(&pf->tmr_cbr);
@@ -2250,7 +2254,7 @@ static void timer_stats(void *arg)
 	if (!pf || !pf->peerConn)
 		goto out;
 
-	pf->peerConn->GetStats(pf->netStatsCb);
+	pf->peerConn->GetStats(pf->netStatsCb.get());
 
  out:
 	tmr_start(&pf->tmr_stats, TMR_STATS_INTERVAL, timer_stats, pf);
@@ -2525,7 +2529,8 @@ int peerflow_alloc(struct iflow		**flowp,
 	list_append(&g_pf.pfl, &pf->le, pf);
 	lock_rel(g_pf.lock);
 
-	pf->netStatsCb = new wire::NetStatsCallback(pf, pf->stats);
+	pf->netStatsCb = webrtc::make_ref_counted<wire::NetStatsCallback>(
+		pf, pf->stats);
 
 	tmr_start(&pf->tmr_stats, TMR_STATS_INTERVAL, timer_stats, pf);
 	tmr_start(&pf->tmr_aulevel, TMR_AULEVEL_INTERVAL, timer_aulevel, pf);
