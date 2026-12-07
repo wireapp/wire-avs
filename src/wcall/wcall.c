@@ -5013,6 +5013,16 @@ void wcall_set_stats_log(int enable)
 }
 
 AVS_EXPORT
+void wcall_set_dtls_pqc(int enable)
+{
+#if ENABLE_PEERFLOW
+	peerflow_set_dtls_pqc(enable != 0);
+#else
+	(void)enable;
+#endif
+}
+
+AVS_EXPORT
 int wcall_set_proxy(const char *host, int port)
 {
 	return msystem_set_proxy(host, port);
