@@ -938,6 +938,8 @@ void peerflow_destroy(void)
 	// This seems to hang forever
 	//g_pf.thread->Stop();
 
+	g_pf.pc_factory = nullptr;
+
 	g_pf.mq.q = (struct mqueue *)mem_deref(g_pf.mq.q);
 	list_flush(&g_pf.mq.l);
 	g_pf.mq.lock = (struct lock *)mem_deref(g_pf.mq.lock);
