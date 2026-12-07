@@ -240,8 +240,9 @@ It needs `-i <convid>` (the same on both peers) and one user; set the
 user id with `-C` so the two peers differ. The call ends after `-d`, then
 sftloader exits. The config has no SFT servers in this mode.
 
-wire-avs-service `test/p2p/run.py` uses it for a native <-> browser
-interop test: it relays the messages, gives each side its own tone
+The wire-avs-test repo's `p2p/run.py` uses it for 1:1 interop tests
+(native <-> browser, native <-> native): it relays the messages, gives
+each side its own tone
 (`-a` here, an oscillator in the browser), checks the recording (`-A`)
 and reads the DTLS key exchange group from a packet capture.
 
