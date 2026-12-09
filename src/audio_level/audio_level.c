@@ -206,6 +206,48 @@ int audio_level_json_print(struct re_printf *pf, const struct audio_level *a)
 	return err;
 }
 
+/* Level to report for a period whose peak was peak (0 if nothing
+ * above AUDIO_LEVEL_FLOOR was heard). The last heard peak is kept in
+ * held and reported for AUDIO_LEVEL_NOW_HOLD_MS after last_active_ts.
+ */
+uint8_t audio_level_held(uint8_t peak, uint8_t *held,
+			 uint64_t last_active_ts, uint64_t now)
+{
+	if (!held)
+		return peak;
+
+	if (peak > 0) {
+		*held = peak;
+		return peak;
+	}
+
+	if (last_active_ts && now - last_active_ts < AUDIO_LEVEL_NOW_HOLD_MS)
+		return *held;
+
+	*held = 0;
+	return 0;
+}
+
+
+/* AUDIO_LEVEL_CEIL counting down linearly to 0 over AUDIO_LEVEL_HOLD_MS
+ * since last_active_ts.
+ */
+uint8_t audio_level_smooth_since(uint64_t last_active_ts, uint64_t now)
+{
+	uint64_t elapsed_ms;
+
+	if (!last_active_ts)
+		return 0;
+
+	elapsed_ms = now - last_active_ts;
+	if (elapsed_ms >= AUDIO_LEVEL_HOLD_MS)
+		return 0;
+
+	return (uint8_t)((AUDIO_LEVEL_HOLD_MS - elapsed_ms) * AUDIO_LEVEL_CEIL
+			 / AUDIO_LEVEL_HOLD_MS);
+}
+
+
 uint8_t audio_level_smoothen(uint8_t level, uint8_t new_level)
 {
 	return (uint8_t)(LEVEL_K * (float)new_level

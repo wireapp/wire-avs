@@ -134,6 +134,9 @@ void stats_report_init(struct stats_report *report);
 int stats_update(struct avs_stats *stats, const char *report_json);
 /* Scalar report only, rx_tracks is NULL; no release required. */
 int stats_get_report(struct avs_stats *stats, struct stats_report *report);
+/* Own audio level, held over pauses, and its smoothed value */
+int stats_get_audio_level(struct avs_stats *stats,
+			  uint8_t *level, uint8_t *level_smooth);
 /* Includes owned RX tracks. Release before reusing the output report. */
 int stats_get_report_snapshot(struct avs_stats *stats, struct stats_report *report);
 void stats_report_release(struct stats_report *report);
