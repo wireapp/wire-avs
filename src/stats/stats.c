@@ -1,6 +1,7 @@
 
 #include <re.h>
 #include "avs.h"
+#include "avs_audio_level.h"
 
 #include <math.h>
 
@@ -290,6 +291,10 @@ struct avs_stats {
 	struct stats_packet_counts last_packets;
 	uint64_t last_timestamp_in_ms;
 	struct avs_ema *ema;
+
+	/* Own audio level hold, see stats_get_audio_level() */
+	uint8_t audio_level_held;
+	uint64_t audio_level_ts;
 
 	void *arg;
 };
@@ -622,6 +627,9 @@ static int read_audio_level(struct avs_stats *stats, const struct stats_obj *sta
 		const struct stats_audio_source *asp = (struct stats_audio_source *)le->data;
 		stats->report.audio_level = (int)(asp->level * 255.0);
 	}
+
+	if (stats->report.audio_level > AUDIO_LEVEL_FLOOR)
+		stats->audio_level_ts = tmr_jiffies();
 
 	return 0;
 }
@@ -1368,6 +1376,37 @@ int stats_get_report(struct avs_stats *stats, struct stats_report *report)
 	err = copy_report(stats, report);
 	lock_rel(stats->lock);
 	return err;
+}
+
+/* Own audio level for active speaker reporting: the latest level,
+ * held for AUDIO_LEVEL_NOW_HOLD_MS after it was last above
+ * AUDIO_LEVEL_FLOOR, and the smoothed level counting down from
+ * that time.
+ */
+int stats_get_audio_level(struct avs_stats *stats,
+			  uint8_t *level, uint8_t *level_smooth)
+{
+	uint64_t now;
+	int cur;
+
+	if (!stats || !level || !level_smooth)
+		return EINVAL;
+
+	now = tmr_jiffies();
+
+	lock_write_get(stats->lock);
+	cur = stats->report.audio_level;
+	if (cur <= AUDIO_LEVEL_FLOOR)
+		cur = 0;
+	else if (cur > AUDIO_LEVEL_PEAK)
+		cur = AUDIO_LEVEL_PEAK;
+
+	*level = audio_level_held((uint8_t)cur, &stats->audio_level_held,
+				  stats->audio_level_ts, now);
+	*level_smooth = audio_level_smooth_since(stats->audio_level_ts, now);
+	lock_rel(stats->lock);
+
+	return 0;
 }
 
 int stats_get_report_snapshot(struct avs_stats *stats, struct stats_report *report)

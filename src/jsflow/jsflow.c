@@ -37,7 +37,7 @@
 #define GATHER_TIMEOUT     10000
 #define DISCONNECT_TIMEOUT 10000
 #define TMR_STATS_INTERVAL  1000
-#define TMR_AULEVEL_INTERVAL 200
+#define TMR_AULEVEL_INTERVAL 80
 #define TMR_CBR_INTERVAL    2500
 /* As peerflow's: after the connection failed, wait this long for it to
  * come back before restarting, and leaving failed holds the restart off
@@ -1450,20 +1450,18 @@ int jsflow_get_aulevel(struct iflow *iflow,
 	struct jsflow *jf = (struct jsflow *)iflow;
 	struct audio_level *aulevel;
 	struct le *le;
-	struct stats_report stats;
+	uint8_t level = 0, level_smooth = 0;
 	int err;
 
 	if (!levell)
 		return EINVAL;	
 
-	stats_get_report(jf->stats, &stats);
+	stats_get_audio_level(jf->stats, &level, &level_smooth);
 
-	if (stats.audio_level_smooth > 0
-	    || stats.audio_level > AUDIO_LEVEL_FLOOR) {
+	if (level_smooth > 0 || level > AUDIO_LEVEL_FLOOR) {
 		err = audio_level_alloc(&aulevel, levell, true,
 					jf->userid_self, jf->clientid_self,
-					stats.audio_level,
-					stats.audio_level_smooth);
+					level, level_smooth);
 		if (err)
 			goto out;
 	}
