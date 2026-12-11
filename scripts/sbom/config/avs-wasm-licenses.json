@@ -1,0 +1,36 @@
+{
+  "product": {
+    "spdx": "GPL-3.0-or-later",
+    "file": "LICENSE"
+  },
+  "components": {
+    "re": {
+      "spdx": "BSD-3-Clause",
+      "file": "contrib/re/docs/COPYING"
+    },
+    "libsodium": {
+      "spdx": "ISC",
+      "file": "contrib/sodium/LICENSE"
+    },
+    "openssl": {
+      "spdx": "Apache-2.0",
+      "file": "contrib/openssl/LICENSE.txt"
+    },
+    "rew": {
+      "spdx": "BSD-3-Clause",
+      "notice": false
+    },
+    "rem": {
+      "spdx": "BSD-3-Clause",
+      "notice": false
+    },
+    "googletest": {
+      "spdx": "BSD-3-Clause",
+      "notice": false
+    },
+    "baresip": {
+      "spdx": "BSD-3-Clause",
+      "notice": false
+    }
+  }
+}

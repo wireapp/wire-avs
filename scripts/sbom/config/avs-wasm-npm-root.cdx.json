@@ -1,0 +1,38 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "library",
+      "bom-ref": "npm:@wireapp/avs@10.5.49",
+      "name": "avs",
+      "group": "@wireapp",
+      "version": "10.5.49",
+      "purl": "pkg:npm/%40wireapp/avs@10.5.49",
+      "hashes": [
+        {
+          "alg": "SHA-512",
+          "content": "a572247c0c9f6d880b524e7d993d823f6e117f1ab43b6c9bcdcb546dfe495858bc944b747c42ddb21da5fa6a992215f718e38377a72c74c6ba7e3c6ade3d3d1b"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://registry.npmjs.org/@wireapp/avs/-/avs-10.5.49.tgz"
+        }
+      ],
+      "properties": [
+        {
+          "name": "filename",
+          "value": "wireapp-avs-10.5.49.tgz"
+        },
+        {
+          "name": "evidence",
+          "value": "dist/avs_core.js embeds the wasm (SINGLE_FILE); it contains OpenSSL 3 provider code and libsodium; no WebRTC"
+        }
+      ]
+    }
+  },
+  "components": []
+}

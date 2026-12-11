@@ -1,0 +1,36 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "prebuilt:webrtc@20260605.102",
+      "name": "prebuilt-webrtc-binaries",
+      "group": "wireapp",
+      "version": "20260605.102",
+      "purl": "pkg:github/wireapp/prebuilt-webrtc-binaries@20260605.102",
+      "description": "Prebuilt libwebrtc.a, built from webrtc branch-heads/7827 (version.txt). sftd links only BoringSSL out of it.",
+      "hashes": [{"alg": "SHA-256", "content": "4479ceaf833c46dc64f392788e54045ed4da390a1be77e9b0df3193db5c02b09"}],
+      "externalReferences": [
+        {"type": "distribution", "url": "https://github.com/wireapp/prebuilt-webrtc-binaries/releases/download/20260605.102/webrtc_20260605.102_linux.zip"},
+        {"type": "vcs", "url": "https://webrtc.googlesource.com/src/+/refs/branch-heads/7827"}
+      ],
+      "properties": [{"name": "source", "value": "docker/get-webrtc.sh (pinned sha256 of linux zip)"}],
+      "components": [
+        {
+          "type": "library",
+          "bom-ref": "webrtc-third-party:boringssl@b3a767e321751c7ada86b93f3528b288abf91914",
+          "name": "boringssl",
+          "version": "b3a767e321751c7ada86b93f3528b288abf91914",
+          "purl": "pkg:generic/boringssl@b3a767e321751c7ada86b93f3528b288abf91914?vcs_url=git%2Bhttps%3A%2F%2Fboringssl.googlesource.com%2Fboringssl.git%40b3a767e321751c7ada86b93f3528b288abf91914",
+          "externalReferences": [{"type": "vcs", "url": "https://boringssl.googlesource.com/boringssl.git"}],
+          "properties": [
+            {"name": "evidence", "value": "3213 bssl:: symbols and third_party/boringssl paths in sftd"},
+            {"name": "caveat", "value": "commit read from DEPS at current branch-heads/7827 tip; the prebuilt may predate later cherry-picks"}
+          ]
+        }
+      ]
+    }
+  ]
+}
