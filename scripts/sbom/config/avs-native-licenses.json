@@ -1,0 +1,79 @@
+{
+  "product": {
+    "spdx": "GPL-3.0-or-later",
+    "file": "LICENSE"
+  },
+  "components": {
+    "re": {
+      "spdx": "BSD-3-Clause",
+      "file": "contrib/re/docs/COPYING"
+    },
+    "rew": {
+      "spdx": "BSD-3-Clause",
+      "file": "contrib/rew/docs/COPYING"
+    },
+    "rem": {
+      "spdx": "BSD-3-Clause",
+      "file": "contrib/rem/docs/COPYING"
+    },
+    "libsodium": {
+      "spdx": "ISC",
+      "file": "contrib/sodium/LICENSE"
+    },
+    "prebuilt-webrtc-binaries": {
+      "spdx": "BSD-3-Clause",
+      "file": [
+        "@licenses/webrtc-7827.LICENSE",
+        "@licenses/webrtc-7827.PATENTS"
+      ],
+      "source": "https://webrtc.googlesource.com/src/+/refs/branch-heads/7827"
+    },
+    "boringssl": {
+      "spdx": "Apache-2.0",
+      "file": "@licenses/boringssl-b3a767e.LICENSE",
+      "source": "https://boringssl.googlesource.com/boringssl/+/b3a767e321751c7ada86b93f3528b288abf91914/LICENSE"
+    },
+    "abseil-cpp": {
+      "spdx": "Apache-2.0",
+      "file": "@licenses/abseil-8a6b6ae.LICENSE"
+    },
+    "opus": {
+      "spdx": "BSD-3-Clause",
+      "file": "@licenses/opus-55513e8.COPYING"
+    },
+    "libvpx": {
+      "spdx": "BSD-3-Clause",
+      "file": [
+        "@licenses/libvpx-3c456eb.LICENSE",
+        "@licenses/libvpx-3c456eb.PATENTS"
+      ]
+    },
+    "libyuv": {
+      "spdx": "BSD-3-Clause",
+      "file": [
+        "@licenses/libyuv-4afb965.LICENSE",
+        "@licenses/libyuv-4afb965.PATENTS"
+      ]
+    },
+    "protobuf": {
+      "spdx": "BSD-3-Clause",
+      "file": "@licenses/protobuf-33.0.LICENSE"
+    },
+    "libsrtp": {
+      "spdx": "BSD-3-Clause",
+      "file": "@licenses/libsrtp-cd5d177.LICENSE"
+    },
+    "openssl": {
+      "spdx": "Apache-2.0",
+      "notice": false
+    },
+    "googletest": {
+      "spdx": "BSD-3-Clause",
+      "notice": false
+    },
+    "baresip": {
+      "spdx": "BSD-3-Clause",
+      "file": "contrib/baresip/docs/COPYING"
+    }
+  }
+}

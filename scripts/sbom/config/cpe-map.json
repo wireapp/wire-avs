@@ -1,0 +1,7 @@
+{
+  "openssl/openssl": "cpe:2.3:a:openssl:openssl:{version}:*:*:*:*:*:*:*",
+  "jedisct1/libsodium": "cpe:2.3:a:libsodium_project:libsodium:{version}:*:*:*:*:*:*:*",
+  "sctplab/usrsctp": "cpe:2.3:a:usrsctp_project:usrsctp:{version}:*:*:*:*:*:*:*",
+  "baresip/baresip": "cpe:2.3:a:baresip:baresip:{version}:*:*:*:*:*:*:*",
+  "google/googletest": "cpe:2.3:a:google:googletest:{version}:*:*:*:*:*:*:*"
+}

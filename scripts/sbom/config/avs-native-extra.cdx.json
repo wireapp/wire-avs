@@ -1,0 +1,270 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "prebuilt:webrtc@20260605.102",
+      "name": "prebuilt-webrtc-binaries",
+      "group": "wireapp",
+      "version": "20260605.102",
+      "purl": "pkg:github/wireapp/prebuilt-webrtc-binaries@20260605.102",
+      "description": "Prebuilt libwebrtc.a per platform, built from webrtc branch-heads/7827 (version.txt). Nested components: third-party code seen in the macOS build.",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "af3707b55b2ed69f06d2714bd245e6badfed7edc584902837e15afc3540f7d0f"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://github.com/wireapp/prebuilt-webrtc-binaries/releases/download/20260605.102/webrtc_20260605.102_android.zip",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "b028c7b683c159d98eb4129b405ebce06042c02ce8a2186f85043749aa82a826"
+            }
+          ]
+        },
+        {
+          "type": "distribution",
+          "url": "https://github.com/wireapp/prebuilt-webrtc-binaries/releases/download/20260605.102/webrtc_20260605.102_headers.zip",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "af3707b55b2ed69f06d2714bd245e6badfed7edc584902837e15afc3540f7d0f"
+            }
+          ]
+        },
+        {
+          "type": "distribution",
+          "url": "https://github.com/wireapp/prebuilt-webrtc-binaries/releases/download/20260605.102/webrtc_20260605.102_ios.zip",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "ba73f45bd6e3aa53b4edd78bb730403b604f5a7df756e8bd465524f5fc557893"
+            }
+          ]
+        },
+        {
+          "type": "distribution",
+          "url": "https://github.com/wireapp/prebuilt-webrtc-binaries/releases/download/20260605.102/webrtc_20260605.102_linux.zip",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "4479ceaf833c46dc64f392788e54045ed4da390a1be77e9b0df3193db5c02b09"
+            }
+          ]
+        },
+        {
+          "type": "distribution",
+          "url": "https://github.com/wireapp/prebuilt-webrtc-binaries/releases/download/20260605.102/webrtc_20260605.102_osx.zip",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "b49f9c7b4ef7eca5a3e5aa544df04e013deb8a6f405d18e50df944768de9dc69"
+            }
+          ]
+        },
+        {
+          "type": "vcs",
+          "url": "https://webrtc.googlesource.com/src/+/refs/branch-heads/7827"
+        }
+      ],
+      "properties": [
+        {
+          "name": "evidence:macos",
+          "value": "webrtc:: and dcsctp:: symbols"
+        },
+        {
+          "name": "note",
+          "value": "hashes of the local zips fetched by scripts/get_webrtc.py; headers and linux match the sums pinned in wire-avs-service docker/get-webrtc.sh"
+        }
+      ],
+      "components": [
+        {
+          "type": "library",
+          "bom-ref": "webrtc-third-party:boringssl@b3a767e321751c7ada86b93f3528b288abf91914",
+          "name": "boringssl",
+          "version": "b3a767e321751c7ada86b93f3528b288abf91914",
+          "purl": "pkg:generic/boringssl@b3a767e321751c7ada86b93f3528b288abf91914?vcs_url=git%2Bhttps%3A%2F%2Fboringssl.googlesource.com%2Fboringssl.git%40b3a767e321751c7ada86b93f3528b288abf91914",
+          "externalReferences": [
+            {
+              "type": "vcs",
+              "url": "https://boringssl.googlesource.com/boringssl.git"
+            }
+          ],
+          "properties": [
+            {
+              "name": "evidence:macos",
+              "value": "bssl:: symbols, third_party/boringssl paths"
+            },
+            {
+              "name": "caveat",
+              "value": "pin read from webrtc DEPS / chromium third_party at the current branch-heads/7827 tip; the prebuilt may predate later cherry-picks"
+            }
+          ]
+        },
+        {
+          "type": "library",
+          "bom-ref": "webrtc-third-party:abseil-cpp@8a6b6ae902ac1eb7d9d8db810ecabc9c3cf88cf5",
+          "name": "abseil-cpp",
+          "version": "8a6b6ae902ac1eb7d9d8db810ecabc9c3cf88cf5",
+          "purl": "pkg:github/abseil/abseil-cpp@8a6b6ae902ac1eb7d9d8db810ecabc9c3cf88cf5",
+          "externalReferences": [
+            {
+              "type": "vcs",
+              "url": "https://github.com/abseil/abseil-cpp"
+            }
+          ],
+          "properties": [
+            {
+              "name": "evidence:macos",
+              "value": "absl:: symbols"
+            },
+            {
+              "name": "caveat",
+              "value": "pin read from webrtc DEPS / chromium third_party at the current branch-heads/7827 tip; the prebuilt may predate later cherry-picks"
+            }
+          ]
+        },
+        {
+          "type": "library",
+          "bom-ref": "webrtc-third-party:opus@55513e81d8f606bd75d0ff773d2144e5f2a732f5",
+          "name": "opus",
+          "version": "55513e81d8f606bd75d0ff773d2144e5f2a732f5",
+          "purl": "pkg:generic/opus@55513e81d8f606bd75d0ff773d2144e5f2a732f5?vcs_url=git%2Bhttps%3A%2F%2Fgitlab.xiph.org%2Fxiph%2Fopus%4055513e81d8f606bd75d0ff773d2144e5f2a732f5",
+          "externalReferences": [
+            {
+              "type": "vcs",
+              "url": "https://gitlab.xiph.org/xiph/opus"
+            }
+          ],
+          "cpe": "cpe:2.3:a:opus-codec:opus:-:*:*:*:*:*:*:*",
+          "properties": [
+            {
+              "name": "evidence:macos",
+              "value": "opus_ symbols, third_party/opus paths"
+            },
+            {
+              "name": "caveat",
+              "value": "pin read from webrtc DEPS / chromium third_party at the current branch-heads/7827 tip; the prebuilt may predate later cherry-picks"
+            }
+          ]
+        },
+        {
+          "type": "library",
+          "bom-ref": "webrtc-third-party:libvpx@3c456eb6eea2fcea46115d61eb72014d4f882541",
+          "name": "libvpx",
+          "version": "3c456eb6eea2fcea46115d61eb72014d4f882541",
+          "purl": "pkg:generic/libvpx@3c456eb6eea2fcea46115d61eb72014d4f882541?vcs_url=git%2Bhttps%3A%2F%2Fchromium.googlesource.com%2Fwebm%2Flibvpx%403c456eb6eea2fcea46115d61eb72014d4f882541",
+          "externalReferences": [
+            {
+              "type": "vcs",
+              "url": "https://chromium.googlesource.com/webm/libvpx"
+            }
+          ],
+          "cpe": "cpe:2.3:a:webmproject:libvpx:1.16.0:*:*:*:*:*:*:*",
+          "properties": [
+            {
+              "name": "evidence:macos",
+              "value": "vpx_ symbols"
+            },
+            {
+              "name": "version-note",
+              "value": "README.chromium CPEPrefix says 1.16.0"
+            },
+            {
+              "name": "caveat",
+              "value": "pin read from webrtc DEPS / chromium third_party at the current branch-heads/7827 tip; the prebuilt may predate later cherry-picks"
+            }
+          ]
+        },
+        {
+          "type": "library",
+          "bom-ref": "webrtc-third-party:libyuv@4afb9654162e142b52d349471823815f4c60bc3d",
+          "name": "libyuv",
+          "version": "4afb9654162e142b52d349471823815f4c60bc3d",
+          "purl": "pkg:generic/libyuv@4afb9654162e142b52d349471823815f4c60bc3d?vcs_url=git%2Bhttps%3A%2F%2Fchromium.googlesource.com%2Flibyuv%2Flibyuv%404afb9654162e142b52d349471823815f4c60bc3d",
+          "externalReferences": [
+            {
+              "type": "vcs",
+              "url": "https://chromium.googlesource.com/libyuv/libyuv"
+            }
+          ],
+          "properties": [
+            {
+              "name": "evidence:macos",
+              "value": "libyuv:: symbols"
+            },
+            {
+              "name": "version-note",
+              "value": "README.chromium Version: 1932"
+            },
+            {
+              "name": "caveat",
+              "value": "pin read from webrtc DEPS / chromium third_party at the current branch-heads/7827 tip; the prebuilt may predate later cherry-picks"
+            }
+          ]
+        },
+        {
+          "type": "library",
+          "bom-ref": "webrtc-third-party:protobuf@33.0",
+          "name": "protobuf",
+          "version": "33.0",
+          "purl": "pkg:github/protocolbuffers/protobuf@v33.0",
+          "externalReferences": [
+            {
+              "type": "vcs",
+              "url": "https://github.com/protocolbuffers/protobuf"
+            }
+          ],
+          "cpe": "cpe:2.3:a:google:protobuf:33.0:*:*:*:*:*:*:*",
+          "properties": [
+            {
+              "name": "evidence:macos",
+              "value": "google::protobuf symbols"
+            },
+            {
+              "name": "upstream-revision",
+              "value": "a79f2d2e9fadd75e94f3fe40a0399bf0a5d90551"
+            },
+            {
+              "name": "caveat",
+              "value": "pin read from webrtc DEPS / chromium third_party at the current branch-heads/7827 tip; the prebuilt may predate later cherry-picks"
+            }
+          ]
+        },
+        {
+          "type": "library",
+          "bom-ref": "webrtc-third-party:libsrtp@cd5d177bf1fde755ddb4c7f0d9ff7693f8b49e5e",
+          "name": "libsrtp",
+          "version": "cd5d177bf1fde755ddb4c7f0d9ff7693f8b49e5e",
+          "purl": "pkg:generic/libsrtp@cd5d177bf1fde755ddb4c7f0d9ff7693f8b49e5e?vcs_url=git%2Bhttps%3A%2F%2Fchromium.googlesource.com%2Fchromium%2Fdeps%2Flibsrtp%40cd5d177bf1fde755ddb4c7f0d9ff7693f8b49e5e",
+          "externalReferences": [
+            {
+              "type": "vcs",
+              "url": "https://chromium.googlesource.com/chromium/deps/libsrtp"
+            }
+          ],
+          "properties": [
+            {
+              "name": "evidence:macos",
+              "value": "srtp_create/srtp_protect symbols"
+            },
+            {
+              "name": "upstream-revision",
+              "value": "cisco/libsrtp 24b3bf8f19b6f5ab4cd2bcceb4f4064efca (README label garbled: 'v\u2489.8.0')"
+            },
+            {
+              "name": "caveat",
+              "value": "pin read from webrtc DEPS / chromium third_party at the current branch-heads/7827 tip; the prebuilt may predate later cherry-picks"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
