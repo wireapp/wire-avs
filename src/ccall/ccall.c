@@ -41,6 +41,7 @@
 static void ccall_connect_timeout(void *arg);
 static void ccall_stop_ringing_timeout(void *arg);
 static void ccall_ongoing_call_timeout(void *arg);
+static void ccall_update_ongoing_timer(struct ccall *ccall);
 static void ccall_sync_vstate_timeout(void *arg);
 static void ccall_send_check_timeout(void *arg);
 static void ccall_decrypt_check_timeout(void *arg);
@@ -262,6 +263,8 @@ static void set_state(struct ccall* ccall, enum ccall_state state)
 
 	switch (ccall->state) {
 	case CCALL_STATE_IDLE:
+		ccall->ongoing_deadline = 0;
+		tmr_cancel(&ccall->tmr_ongoing);
 		ccall->sft_url = mem_deref(ccall->sft_url);
 		ccall->sft_timestamp = 0;
 		userlist_reset_keygenerator(ccall->userl);
@@ -285,8 +288,9 @@ static void set_state(struct ccall* ccall, enum ccall_state state)
 		tmr_cancel(&ccall->tmr_rotate_key);
 		tmr_cancel(&ccall->tmr_rotate_mls);
 		tmr_cancel(&ccall->tmr_send_check);
-		tmr_start(&ccall->tmr_ongoing, CCALL_ONGOING_CALL_TIMEOUT,
-			  ccall_ongoing_call_timeout, ccall);
+		if (old_state != CCALL_STATE_IDLE)
+			ccall->ongoing_deadline = tmr_jiffies() + CCALL_ONGOING_CALL_TIMEOUT;
+		ccall_update_ongoing_timer(ccall);
 		tmr_cancel(&ccall->tmr_decrypt_check);
 		tmr_cancel(&ccall->tmr_keepalive);
 		tmr_cancel(&ccall->tmr_alone);
@@ -415,7 +419,8 @@ static void ccall_ongoing_call_timeout(void *arg)
 {
 	struct ccall *ccall = arg;
 
-	if (CCALL_STATE_INCOMING == ccall->state) {
+	if (CCALL_STATE_INCOMING == ccall->state && !ccall->background &&
+	    !ccall->notifications_pending) {
 		info("ccall(%p): ongoing_call_timeout\n", ccall);
 
 		set_state(ccall, CCALL_STATE_IDLE);
@@ -2743,7 +2748,8 @@ int ccall_alloc(struct ccall **ccallp,
 			    ccall_set_background,
 			    ccall_activate,
 			    ccall_set_duration,
-			    ccall_restart);
+			    ccall_restart,
+			    ccall_process_notifications);
 out:
 	if (err == 0) {
 		*ccallp = ccall;
@@ -3493,6 +3499,17 @@ static int ccall_handle_confstart_check(struct ccall* ccall,
 		userlist_reset_keygenerator(ccall->userl);
 	}
 
+	/* Message acceptance allows 120 seconds, but liveness lasts 90 seconds
+	 * from sending. An older replay must not extend newer call evidence.
+	 */
+	if (ccall->state == CCALL_STATE_IDLE ||
+	    ccall->state == CCALL_STATE_INCOMING) {
+		uint64_t deadline = tmr_jiffies() + CCALL_ONGOING_CALL_TIMEOUT -
+			(uint64_t)msg->age * 1000;
+		if (deadline > ccall->ongoing_deadline)
+			ccall->ongoing_deadline = deadline;
+	}
+
 	switch (ccall->state) {
 	case CCALL_STATE_IDLE:
 		{
@@ -3539,9 +3556,7 @@ static int ccall_handle_confstart_check(struct ccall* ccall,
 				ccall->is_ringing = false;
 			}
 		}
-		tmr_cancel(&ccall->tmr_ongoing);
-		tmr_start(&ccall->tmr_ongoing, CCALL_ONGOING_CALL_TIMEOUT,
-			  ccall_ongoing_call_timeout, ccall);
+		ccall_update_ongoing_timer(ccall);
 
 		if (ts_cmp >= 0)
 			stringlist_clone(sftl, &ccall->sftl);
@@ -3928,22 +3943,10 @@ int ccall_set_background(struct icall *icall, bool background)
 
 	info("ccall(%p): set_background: %d\n", ccall, background);
 
-	/* If we are in incoming call state, and there is an ongoing timer,
-	 * we should stop it, until the app comes back to foreground
-	 */
-	if (background) {
-		if (CCALL_STATE_INCOMING == ccall->state) {
-			if (tmr_isrunning(&ccall->tmr_ongoing)) {
-				tmr_cancel(&ccall->tmr_ongoing);
-			}
-		}
-	}
-	else {
-		if (CCALL_STATE_INCOMING == ccall->state) {
-			tmr_start(&ccall->tmr_ongoing, CCALL_ONGOING_CALL_TIMEOUT,
-				  ccall_ongoing_call_timeout, ccall);
-		}
-	}
+	ccall->background = background;
+	if (background)
+		ccall->notifications_pending = true;
+	ccall_update_ongoing_timer(ccall);
 
 	return 0;
 }
@@ -4166,3 +4169,40 @@ struct keystore *ccall_get_keystore(struct ccall *ccall)
 	return ccall->keystore;
 }
 
+static void ccall_update_ongoing_timer(struct ccall *ccall)
+{
+	uint64_t now = tmr_jiffies();
+	uint64_t delay = CCALL_ONGOING_CALL_TIMEOUT;
+
+	tmr_cancel(&ccall->tmr_ongoing);
+	if (ccall->state != CCALL_STATE_INCOMING || ccall->background ||
+	    ccall->notifications_pending)
+		return;
+
+	/* Without confirmed catch-up, retain the legacy full timeout. Keep the
+	 * message deadline intact so a later COMPLETE can still detect staleness.
+	 */
+	if (ccall->notifications_complete)
+		delay = ccall->ongoing_deadline > now ? ccall->ongoing_deadline - now : 0;
+	tmr_start(&ccall->tmr_ongoing, delay, ccall_ongoing_call_timeout, ccall);
+}
+
+void ccall_process_notifications(struct icall *icall, int state)
+{
+	struct ccall *ccall = (struct ccall *)icall;
+
+	if (!ccall)
+		return;
+
+	ccall->notifications_pending = state == WCALL_NOTIFICATIONS_PROCESSING;
+	ccall->notifications_complete = state == WCALL_NOTIFICATIONS_COMPLETE;
+	ccall_update_ongoing_timer(ccall);
+	if (ccall->notifications_complete && !ccall->background &&
+	    ccall->state == CCALL_STATE_INCOMING &&
+	    ccall->ongoing_deadline <= tmr_jiffies()) {
+		/* Close before wcall releases queued incoming events. closeh may
+		 * destroy this call, so do not access it after the callback.
+		 */
+		ccall_ongoing_call_timeout(ccall);
+	}
+}

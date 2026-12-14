@@ -45,7 +45,8 @@ void icall_set_functions(struct icall *icall,
 			 icall_set_background           *set_background,
 			 icall_activate                 *activate,
 			 icall_set_duration             *set_duration,
-			 icall_restart                  *restart)
+			 icall_restart                  *restart,
+			 icall_process_notifications *process_notifications)
 {
 	if (!icall) {
 		warning("icall_set_functions called on NULL icall\n");
@@ -76,6 +77,7 @@ void icall_set_functions(struct icall *icall,
 	icall->activate                 = activate;
 	icall->set_duration             = set_duration;
 	icall->restart                  = restart;
+	icall->process_notifications = process_notifications;
 }
 
 

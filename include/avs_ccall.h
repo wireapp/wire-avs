@@ -107,3 +107,5 @@ int  ccall_restart(struct icall *icall);
 const char *ccall_state_name(enum ccall_state state);
 
 struct keystore *ccall_get_keystore(struct ccall *ccall);
+
+void ccall_process_notifications(struct icall *icall, int state);

@@ -101,7 +101,7 @@ int wcall_i_set_epoch_info(struct wcall *wcall,
 			   uint32_t key_size);
 
 void wcall_i_process_notifications(struct calling_instance *inst,
-				   bool processing);
+				   int state);
 
 void wcall_i_set_duration(struct wcall *wcall, int duration);
 

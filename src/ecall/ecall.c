@@ -1147,7 +1147,8 @@ int ecall_alloc(struct ecall **ecallp, struct list *ecalls,
 			    _icall_set_background,
 			    _icall_activate,
 			    NULL,
-			    _icall_restart);
+			    _icall_restart,
+			    NULL);
 
 	list_append(ecalls, &ecall->le, ecall);
 	list_append(&g_ecalls, &ecall->ecall_le, ecall);

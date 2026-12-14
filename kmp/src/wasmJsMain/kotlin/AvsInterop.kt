@@ -140,6 +140,13 @@ external object RESOLUTION : JsAny {
   val HIGH: Int
 }
 
+@JsName("NOTIFICATIONS")
+external object NOTIFICATIONS : JsAny {
+  val NOT_PROCESSING: Int
+  val PROCESSING: Int
+  val COMPLETE: Int
+}
+
 @JsName("MODE")
 external object MODE : JsAny {
   val MARSHAL: Int
@@ -393,7 +400,7 @@ external class Wcall(em_module: JsAny) : JsAny {
   ): Int
   fun processNotifications(
     wuser: Int,
-    processing: Int
+    state: Int
   ): Int
   fun audioRecord(
     wuser: Int,
