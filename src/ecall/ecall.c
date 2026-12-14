@@ -50,7 +50,7 @@
 #define TIMEOUT_DC_CLOSE     10000
 #define TIMEOUT_MEDIA_START  10000
 #define TIMEOUT_CONNECTION   10000
-#define TIMEOUT_AUDIO_LEVEL   3000
+#define TIMEOUT_AUDIO_LEVEL    500
 
 //#define ECALL_CBR_ALWAYS_ON 1
 
@@ -2473,7 +2473,7 @@ int ecall_msg_recv(struct ecall *ecall,
 				info("ecall: other client rejected -- stop ringtone\n");
 				ICALL_CALL_CB(ecall->icall, leaveh,
 					&ecall->icall, ICALL_REASON_REJECTED, 0,
-					ecall->icall.arg);
+					NULL, NULL, ecall->icall.arg);
 			}
 			else {
 				info("ecall(%p): ignore message %s from"
