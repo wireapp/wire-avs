@@ -183,6 +183,10 @@ struct calling_instance {
 	uint32_t wuser;
 
 	bool processing_notifications;
+	bool notifications_pending;
+	int notification_state;
+	bool notification_completion_pending;
+	bool background;
 	struct list pending_eventl;
         struct list durationl;
 	struct list config_updatel;
@@ -257,6 +261,7 @@ struct incoming_event {
 struct config_update_entry {
 	struct calling_instance *inst;
 	struct econn_message *msg;
+	uint64_t queued_at;
 	uint32_t curr_time;
 	uint32_t msg_time;
 	char *convid;
@@ -2287,6 +2292,10 @@ int wcall_add(struct calling_instance *inst,
 				    wcall);
 
 		ccall_set_config(ccall, inst->cfg);
+		ccall_set_background(wcall->icall, inst->background);
+		ccall_process_notifications(wcall->icall,
+			inst->notifications_pending ? WCALL_NOTIFICATIONS_PROCESSING :
+			inst->notification_state);
 
 		}
 		break;
@@ -2432,21 +2441,39 @@ static void handle_pending_events(struct list *eventl)
 	}
 }
 
-void wcall_i_process_notifications(struct calling_instance *inst,
-				   bool processing)
+void wcall_i_process_notifications(struct calling_instance *inst, int state)
 {
-	bool was_processing = false;
+	struct le *le;
 
 	if (!inst)
 		return;
 
-	info(APITAG "wcall(%p): processing_notifications: processing=%d\n",
-	     inst, processing);
+	info(APITAG "wcall(%p): process_notifications: state=%d\n", inst, state);
 
-	was_processing = inst->processing_notifications;
-	inst->processing_notifications = processing;
+	/* Configuration may still be blocking delivery of messages to calls. */
+	inst->notification_completion_pending =
+		state == WCALL_NOTIFICATIONS_COMPLETE &&
+		!list_isempty(&inst->config_updatel);
+	inst->notification_state = state;
+	inst->notifications_pending = state == WCALL_NOTIFICATIONS_PROCESSING ||
+		inst->notification_completion_pending;
 
-	if (was_processing && !processing) {
+	/* On confirmed completion, close stale calls before releasing incoming
+	 * events. NOT_PROCESSING releases events with the legacy full timeout.
+	 */
+	inst->processing_notifications = true;
+	le = inst->wcalls.head;
+	while (le) {
+		struct wcall *wcall = le->data;
+		le = le->next;
+		ICALL_CALL(wcall->icall, process_notifications,
+			   inst->notifications_pending ? WCALL_NOTIFICATIONS_PROCESSING :
+			   state);
+	}
+
+	if (!inst->notifications_pending &&
+	    (!inst->background || state == WCALL_NOTIFICATIONS_NOT_PROCESSING)) {
+		inst->processing_notifications = false;
 		handle_pending_events(&inst->pending_eventl);
 	}
 }
@@ -2773,6 +2800,7 @@ static void config_update_handler(struct call_config *cfg, void *arg)
 {
 	struct calling_instance *inst = arg;
 	bool first = false;
+	bool messages_ok = true;
 	struct le *le;
 	int err = 0;
 	
@@ -2819,6 +2847,12 @@ static void config_update_handler(struct call_config *cfg, void *arg)
 			warning("wcall(%p): config_update failed to add wcall: %m\n", inst, err);
 		}
 		else {
+			uint64_t now = tmr_jiffies();
+			if (now > cuent->queued_at) {
+				uint64_t age = cuent->msg->age +
+					(now - cuent->queued_at) / 1000;
+				cuent->msg->age = age > UINT32_MAX ? UINT32_MAX : age;
+			}
 			err = ICALL_CALLE(wcall->icall, msg_recv,
 					  cuent->curr_time,
 					  cuent->msg_time,
@@ -2831,9 +2865,14 @@ static void config_update_handler(struct call_config *cfg, void *arg)
 			}
 		}
 
+		if (err)
+			messages_ok = false;
 		mem_deref(cuent);
 	}
 
+	if (inst->notification_completion_pending)
+		wcall_i_process_notifications(inst, messages_ok ?
+			WCALL_NOTIFICATIONS_COMPLETE : WCALL_NOTIFICATIONS_NOT_PROCESSING);
 }
 
 
@@ -3674,6 +3713,7 @@ void wcall_i_recv_msg(struct calling_instance *inst,
 
 			cuent->inst = inst;
 			cuent->msg = mem_ref(msg);
+			cuent->queued_at = tmr_jiffies();
 			cuent->msg_time = msg_time;
 			cuent->curr_time = curr_time;
 			str_dup(&cuent->convid, convid);
@@ -4928,6 +4968,12 @@ int wcall_set_background(WUSER_HANDLE wuser, int background)
 
 	info(APITAG "wcall(%p): set_background: %d\n", inst, background);
 
+	inst->background = background != 0;
+	if (background) {
+		inst->notifications_pending = true;
+		inst->notification_completion_pending = false;
+	}
+
 	LIST_FOREACH(&inst->wcalls, le) {
 		struct wcall *wcall = le->data;
 
@@ -4936,6 +4982,9 @@ int wcall_set_background(WUSER_HANDLE wuser, int background)
 
 		ICALL_CALL(wcall->icall, set_background, background);
 	}
+
+	if (!background && !inst->notifications_pending)
+		wcall_i_process_notifications(inst, inst->notification_state);
 
 	return 0;
 }

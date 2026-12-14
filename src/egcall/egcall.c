@@ -615,6 +615,7 @@ int egcall_alloc(struct egcall **egcallp,
 			    NULL, // egcall_set_background
 			    NULL, // egcall_activate
 			    NULL, // egcall_set_duration
+			    NULL,
 			    NULL);
 out:
 	if (err == 0) {

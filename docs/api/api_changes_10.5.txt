@@ -1,0 +1,31 @@
+Notification synchronization outcomes
+====================================
+
+wcall_process_notifications(WUSER_HANDLE wuser, int state) now accepts:
+
+  WCALL_NOTIFICATIONS_NOT_PROCESSING (0): processing ended without confirming successful catch-up.
+  WCALL_NOTIFICATIONS_PROCESSING     (1): synchronization has started.
+  WCALL_NOTIFICATIONS_COMPLETE       (2): synchronization completed successfully.
+
+The C signature is unchanged. Legacy true/1 still means processing. Legacy false/0 ends processing, releases pending
+incoming callbacks, and gives incoming conference calls a fresh 90-second timeout. If the app is backgrounded, this
+timer starts when it returns to foreground. Zero does not trigger immediate stale-call cleanup. Callers can opt into
+that cleanup by reporting WCALL_NOTIFICATIONS_COMPLETE after successful catch-up. Unknown values return EINVAL.
+JavaScript and Kotlin bindings expose NOTIFICATIONS.NOT_PROCESSING, PROCESSING, and COMPLETE.
+
+Report PROCESSING before delivering catch-up messages, then COMPLETE only after all messages from successful catch-up
+have been passed to AVS. Report NOT_PROCESSING if catch-up fails, is interrupted, or cannot be confirmed as successful.
+Old apps that only send true/false continue to receive incoming callbacks and use the full timeout after processing
+ends.
+
+With confirmed successful catch-up, incoming conference calls use the latest valid CONFSTART/CONFCHECK's liveness
+deadline: 90 seconds from sending, including the 30-second allowance beyond the 60-second CONFCHECK interval. Stale
+calls close before queued incoming callbacks are released; recent calls keep the remaining time until their deadline.
+Successful catch-up while backgrounded is evaluated when the app returns to foreground. No timeout runs while
+backgrounded or while notifications are being processed.
+
+The existing 120-second message acceptance limit is unchanged. A message can therefore be accepted during catch-up but
+already be too old to keep a call alive at completion. Older messages arriving out of order do not extend newer
+evidence. The legacy timeout fallback preserves that evidence so a later COMPLETE can still detect a stale call. AVS
+also waits for messages deferred by call configuration before applying confirmed completion. Joined calls are not closed
+by this check.

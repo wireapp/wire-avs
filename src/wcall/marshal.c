@@ -160,7 +160,7 @@ struct mq_data {
 		} set_epoch_info;
 
 		struct {
-			bool processing;
+			int state;
 		} process_notifications;
 
 	        struct {
@@ -546,7 +546,7 @@ static void mqueue_handler(int id, void *data, void *arg)
 
 	case WCALL_MEV_PROCESS_NOTIFICATIONS:
 		wcall_i_process_notifications(md->inst,
-					      md->u.process_notifications.processing);
+					      md->u.process_notifications.state);
 		break;
 
 	default:
@@ -1488,7 +1488,7 @@ void wcall_set_duration(WUSER_HANDLE wuser, const char *convid, int duration)
 
 
 AVS_EXPORT
-int wcall_process_notifications(WUSER_HANDLE wuser, int processing)
+int wcall_process_notifications(WUSER_HANDLE wuser, int state)
 {
 	struct calling_instance *inst;
 	struct mq_data *md = NULL;
@@ -1500,11 +1500,16 @@ int wcall_process_notifications(WUSER_HANDLE wuser, int processing)
 		return EINVAL;
 	}
 
+	if (state != WCALL_NOTIFICATIONS_COMPLETE &&
+	    state != WCALL_NOTIFICATIONS_PROCESSING &&
+	    state != WCALL_NOTIFICATIONS_NOT_PROCESSING)
+		return EINVAL;
+
 	md = md_new(inst, NULL, WCALL_MEV_PROCESS_NOTIFICATIONS);
 	if (!md)
 		return ENOMEM;
 
-	md->u.process_notifications.processing = (bool)processing;
+	md->u.process_notifications.state = state;
 
 	err = md_enqueue(md);
 	if (err)
