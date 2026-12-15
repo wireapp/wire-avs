@@ -83,6 +83,15 @@ interface PeerConnection {
   audioRate: AudioRate;
   audioSources?: {[trackId: string]: {userId: string; clientId: string}};
   audioStreams?: {[trackId: string]: {streamId: string; streams: readonly MediaStream[]; track: MediaStreamTrack}};
+  aulevelSources?: Map<RTCRtpReceiver, Map<number, AulevelSource>>;
+}
+
+/* When a received audio source last delivered a new packet,
+ * see source_is_live()
+ */
+interface AulevelSource {
+  timestamp: number;   /* source's RTCRtpContributingSource.timestamp */
+  changed: number;     /* performance.now() when it last moved (ms) */
 }
 
 /* State of adaptAudioBitrate for a connection */
@@ -2912,14 +2921,30 @@ function pc_GetStats(convid: string) : Promise<Array<{userid: string, stats: RTC
  */
 const AULEVEL_SOURCE_MAX_AGE = 500;
 
-/* Browsers differ in the time base of RTCRtpContributingSource.timestamp:
- * some use the performance timeline, others the wall clock.
+/* Whether a source delivered a packet in the last AULEVEL_SOURCE_MAX_AGE.
+ *
+ * Its timestamp is not compared to a clock: Chrome stamps sources in
+ * pseudo wall time (performance.timeOrigin + performance.now()), which
+ * drifts from Date.now() after the machine slept or the clock was
+ * adjusted, and then every source looked stale. Instead a source is
+ * live while its timestamp keeps moving between polls.
+ *
+ * seen holds the previous poll's sources of this receiver, next
+ * collects this poll's, so sources that went away are dropped.
  */
-function source_age(timestamp: number) : number {
-  if (timestamp > 1e12)
-    return Date.now() - timestamp;
-  else
-    return performance.now() - timestamp;
+function source_is_live(seen: Map<number, AulevelSource> | undefined,
+			next: Map<number, AulevelSource>,
+			src: RTCRtpContributingSource,
+			now: number) : boolean {
+  const prev = seen ? seen.get(src.source) : undefined;
+  let changed = now;
+
+  if (prev && prev.timestamp === src.timestamp)
+    changed = prev.changed;
+
+  next.set(src.source, {timestamp: src.timestamp, changed: changed});
+
+  return now - changed <= AULEVEL_SOURCE_MAX_AGE;
 }
 
 function pc_GetAudioLevels(hnd: number) {
@@ -2933,11 +2958,20 @@ function pc_GetAudioLevels(hnd: number) {
 	return;
     }
 
+    const now = performance.now();
+    const seenSources = pc.aulevelSources;
+    const nextSources = new Map<RTCRtpReceiver, Map<number, AulevelSource>>();
+    pc.aulevelSources = nextSources;
+
     const txrxs = rtc.getTransceivers();
     txrxs.forEach(txrx => {
 	const rx = txrx.receiver;
 	if (!rx || !rx.track || rx.track.kind !== 'audio')
 	    return;
+
+	const seen = seenSources ? seenSources.get(rx) : undefined;
+	const next = new Map<number, AulevelSource>();
+	nextSources.set(rx, next);
 
 	/* The SFT forwards on its own SSRCs and puts the sender's
 	 * SSRC in the CSRC list, P2P packets carry no CSRCs.
@@ -2947,7 +2981,7 @@ function pc_GetAudioLevels(hnd: number) {
 	    ssrcs.forEach(ssrc => {
 		if (typeof ssrc.audioLevel === 'undefined')
 		    return;
-		if (source_age(ssrc.timestamp) > AULEVEL_SOURCE_MAX_AGE)
+		if (!source_is_live(seen, next, ssrc, now))
 		    return;
 
 		em_module.ccall("pc_set_audio_level", null,
@@ -2961,7 +2995,7 @@ function pc_GetAudioLevels(hnd: number) {
 	csrcs.forEach(csrc => {
 	    if (typeof csrc.audioLevel === 'undefined')
 		return;
-	    if (source_age(csrc.timestamp) > AULEVEL_SOURCE_MAX_AGE)
+	    if (!source_is_live(seen, next, csrc, now))
 		return;
 
 	    const uinfo = uinfo_from_ssrca(pc, csrc.source.toString());
