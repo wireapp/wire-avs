@@ -922,7 +922,10 @@ out:
 - (void)attachVideoView:(UIView *)view
 {
 	[_viewLock lock];
-	[_videoViews addObject: view];
+	// Window attachment and an explicit stream binding can register the same view.
+	if ([_videoViews indexOfObjectIdenticalTo:view] == NSNotFound) {
+		[_videoViews addObject:view];
+	}
 	[_viewLock unlock];
 }
 
