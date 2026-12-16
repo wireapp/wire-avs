@@ -138,10 +138,20 @@ static void video_size_h(int width, int height,
 }
 @end
 
+// Protected by the flow manager's view lock. Invalidate on removal so that
+// an in-flight dispatch can skip a detached view without shifting its peers.
+__attribute__((visibility("hidden")))
+@interface AVSVideoRegistration : NSObject
+@property (nonatomic, strong) UIView *view;
+@end
+
+@implementation AVSVideoRegistration
+@end
+
 @interface AVSFlowManager() <AVSMediaManagerObserver>
 {
 	AVSCapturer *_capturer;
-	NSMutableArray *_videoViews;
+	NSArray<AVSVideoRegistration *> *_videoViews;
 	NSLock *_viewLock;
 }
 
@@ -492,7 +502,7 @@ static AVSFlowManager *_AVSFlowManagerInstance = nil;
 
 		[AVSMediaManagerChangeNotification addObserver:self];
 		_AVSFlowManagerInstance = self;
-		_videoViews = [[NSMutableArray alloc] init];
+		_videoViews = @[];
 		_viewLock = [[NSLock alloc] init];
 
 #if TARGET_OS_IPHONE
@@ -526,7 +536,7 @@ static AVSFlowManager *_AVSFlowManagerInstance = nil;
         g_Fm = self;
         _AVSFlowManagerInstance = self;
 
-	_videoViews = [[NSMutableArray alloc] init];
+	_videoViews = @[];
 	_viewLock = [[NSLock alloc] init];
         
         FLOWMGR_MARSHAL_VOID(fmw.tid, flowmgr_start);
@@ -546,7 +556,7 @@ static AVSFlowManager *_AVSFlowManagerInstance = nil;
 		self.delegate = delegate;
 		g_Fm = self;
 		_AVSFlowManagerInstance = self;
-		_videoViews = [[NSMutableArray alloc] init];
+		_videoViews = @[];
 		_viewLock = [[NSLock alloc] init];
 
 		FLOWMGR_MARSHAL_VOID(fmw.tid, flowmgr_start);
@@ -573,7 +583,7 @@ static AVSFlowManager *_AVSFlowManagerInstance = nil;
 	if ( self ) {
 		self.delegate = delegate;
 		_AVSFlowManagerInstance = self;
-		_videoViews = [[NSMutableArray alloc] init];
+		_videoViews = @[];
 		_viewLock = [[NSLock alloc] init];
 		FLOWMGR_MARSHAL_VOID(fmw.tid, flowmgr_start);
 	}
@@ -922,18 +932,35 @@ out:
 - (void)attachVideoView:(UIView *)view
 {
 	[_viewLock lock];
-	// Window attachment and an explicit stream binding can register the same view.
-	if ([_videoViews indexOfObjectIdenticalTo:view] == NSNotFound) {
-		[_videoViews addObject:view];
+	for (AVSVideoRegistration *entry in _videoViews) {
+		if (entry.view == view) {
+			[_viewLock unlock];
+			return;
+		}
 	}
+	AVSVideoRegistration *entry = [AVSVideoRegistration new];
+	entry.view = view;
+	_videoViews = [_videoViews arrayByAddingObject:entry];
 	[_viewLock unlock];
 }
 
 - (void)detachVideoView:(UIView *)view
 {
+	// Avoid final release of a view (which calls detach) while locked.
+	__attribute__((objc_precise_lifetime)) UIView *keepAlive = nil;
 	[_viewLock lock];
-	[_videoViews removeObject: view];
+	for (AVSVideoRegistration *entry in _videoViews) {
+		if (entry.view == view) {
+			keepAlive = entry.view;
+			entry.view = nil;
+			NSMutableArray *remaining = [_videoViews mutableCopy];
+			[remaining removeObjectIdenticalTo:entry];
+			_videoViews = [remaining copy];
+			break;
+		}
+	}
 	[_viewLock unlock];
+	(void)keepAlive;
 }
 
 - (BOOL)renderFrame:(struct avs_vidframe *)frame forUser:(NSString *)userid
@@ -946,16 +973,14 @@ out:
 	BOOL found = NO;
 
 	[_viewLock lock];
-	unsigned int cnt = _videoViews.count;
+	// Retain the immutable list for this frame. A callback may detach a
+	// view, so read each registration under the lock but invoke it outside.
+	NSArray<AVSVideoRegistration *> *entries = _videoViews;
 	[_viewLock unlock];
 
-	for (unsigned int v = 0; v < cnt; v++) {
-		AVSVideoView *view = nil;
-
+	for (AVSVideoRegistration *entry in entries) {
 		[_viewLock lock];
-		if (v < _videoViews.count) {
-			view = [_videoViews objectAtIndex: v];
-		}
+		AVSVideoView *view = (AVSVideoView *)entry.view;
 		[_viewLock unlock];
 
 		if (view == nil)
