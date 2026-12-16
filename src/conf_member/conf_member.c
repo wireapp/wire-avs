@@ -188,30 +188,24 @@ void conf_member_set_audio_level(struct conf_member *cm, int level)
 
 
 /* Publish the peak level since the last latch into audio_level,
- * and derive audio_level_smooth from the time since the member was
- * last heard: AUDIO_LEVEL_CEIL counting down linearly to 0 over
- * AUDIO_LEVEL_HOLD_MS.
+ * holding the last heard level for AUDIO_LEVEL_NOW_HOLD_MS so pauses
+ * between words do not drop the speaker, and derive audio_level_smooth
+ * from the time since the member was last heard: AUDIO_LEVEL_CEIL
+ * counting down linearly to 0 over AUDIO_LEVEL_HOLD_MS.
  */
 void conf_member_latch_audio_level(struct conf_member *cm)
 {
-	uint64_t elapsed_ms;
+	uint64_t now;
 
 	if (!cm)
 		return;
 
-	cm->audio_level = cm->audio_level_peak;
+	now = tmr_jiffies();
+
+	cm->audio_level = audio_level_held(cm->audio_level_peak,
+					   &cm->audio_level_held,
+					   cm->last_active_ts, now);
 	cm->audio_level_peak = 0;
-
-	if (!cm->last_active_ts) {
-		cm->audio_level_smooth = 0;
-		return;
-	}
-
-	elapsed_ms = tmr_jiffies() - cm->last_active_ts;
-	if (elapsed_ms >= AUDIO_LEVEL_HOLD_MS)
-		cm->audio_level_smooth = 0;
-	else
-		cm->audio_level_smooth = (uint8_t)
-			((AUDIO_LEVEL_HOLD_MS - elapsed_ms) * AUDIO_LEVEL_CEIL
-			 / AUDIO_LEVEL_HOLD_MS);
+	cm->audio_level_smooth = audio_level_smooth_since(cm->last_active_ts,
+							  now);
 }

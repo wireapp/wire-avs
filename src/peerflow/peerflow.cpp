@@ -83,7 +83,7 @@ extern "C" {
 #include "peerflow.h"
 
 #define TMR_STATS_INTERVAL       1000
-#define TMR_AULEVEL_INTERVAL      200
+#define TMR_AULEVEL_INTERVAL      80
 #define AULEVEL_SOURCE_MAX_AGE    500
 #define TMR_CBR_INTERVAL         2500
 /* After the connection failed, wait this long for it to come back before
@@ -3124,20 +3124,18 @@ static int peerflow_get_aulevel(struct iflow *iflow,
 	struct peerflow *pf = (struct peerflow *)iflow;
 	struct audio_level *aulevel;
 	struct le *le;
-	struct stats_report stats;
+	uint8_t level = 0, level_smooth = 0;
 	int err = 0;
 
 	if (!levell)
 		return EINVAL;
 
-	stats_get_report(pf->stats, &stats);
+	stats_get_audio_level(pf->stats, &level, &level_smooth);
 
-	if (stats.audio_level > AUDIO_LEVEL_FLOOR ||
-	    stats.audio_level_smooth > 0) {
+	if (level > AUDIO_LEVEL_FLOOR || level_smooth > 0) {
 		err = audio_level_alloc(&aulevel, levell, true,
 					pf->userid_self, pf->clientid_self,
-					stats.audio_level,
-					stats.audio_level_smooth);
+					level, level_smooth);
 	}
 	if (err)
 		goto out;

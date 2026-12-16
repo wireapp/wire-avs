@@ -25,6 +25,10 @@ struct audio_level;
 #define AUDIO_LEVEL_CEIL   30
 #define AUDIO_LEVEL_PEAK  255
 #define AUDIO_LEVEL_HOLD_MS 10000
+/* Keep reporting the last heard level for this long, so pauses
+ * between words do not drop the active speaker.
+ */
+#define AUDIO_LEVEL_NOW_HOLD_MS 2000
 #define AUDIO_LEVEL_UPDATE_CYCLE 3
 
 int audio_level_alloc(struct audio_level **levelp,
@@ -42,6 +46,9 @@ int audio_level_set(struct audio_level *a,
 bool audio_level_eq(struct audio_level *a, struct audio_level *b);
 bool audio_level_list_cmp(struct le *le1, struct le *le2, void *arg);
 uint8_t audio_level_smoothen(uint8_t level, uint8_t new_level);
+uint8_t audio_level_held(uint8_t peak, uint8_t *held,
+			 uint64_t last_active_ts, uint64_t now);
+uint8_t audio_level_smooth_since(uint64_t last_active_ts, uint64_t now);
 uint8_t audio_level_smoothen_withk(uint8_t level, uint8_t new_level, float k);
 
 int audio_level_json(struct list *levell,
