@@ -22,32 +22,19 @@
 
 	BOOL _running;
 	BOOL _paused;
-	int _newFrame;
-	
-	UIView *view;
+	// The textures hold one latest frame, regardless of how many arrived.
+	BOOL _needsDisplay;
+	NSUInteger _textureReaders;
 
 	MTLRenderPassDescriptor *_renderPassDescriptor;
 	id<MTLRenderPipelineState> _pipelineState;
-	id<MTLBuffer>              _vertices;
-	id<MTLTexture>             _depthTarget;
 
-	// Buffers.
-	id<MTLBuffer> _vertexBuffer;
-	
 	// Textures.
 	id<MTLTexture> _yTexture;
 	id<MTLTexture> _uTexture;
 	id<MTLTexture> _vTexture;
 
-	MTLTextureDescriptor *_lumaDescriptor;
-	MTLTextureDescriptor *_chromaDescriptor;
-
-	CADisplayLink* _displayLink;	
-
-	int _chromaWidth;
-	int _chromaHeight;
-
-	//dispatch_semaphore_t _gpuSemaphore;
+	CADisplayLink *_displayLink;
 
 	int _oldRotation;
 	int _oldWidth;
@@ -56,7 +43,7 @@
 	NSLock *_lock;
 	CGSize _viewFrame;
 	BOOL _shouldFill;
-	BOOL _forceRecalc;
+	CGFloat _fillRatio;
 }
 
 + (Class)layerClass
@@ -75,7 +62,6 @@
 	if (self) {
 		_lock = [[NSLock alloc] init];
 
-		_newFrame = 0;
 		
 		_metalDevice = MTLCreateSystemDefaultDevice();
 		if (_metalDevice == nil) {
@@ -84,7 +70,6 @@
 		}
 		[self setupLayer];
 
-		//_gpuSemaphore = dispatch_semaphore_create(1);
 	
 		NSLog(@"AVSVideoView_metal: compiling source...\n");
 		id<MTLLibrary> metalLib = [_metalDevice newLibraryWithSource:g_ShaderSrc options:nil error:&err];
@@ -125,14 +110,6 @@
 		_renderPassDescriptor.colorAttachments[0].storeAction = MTLStoreActionStore;
 		_renderPassDescriptor.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
 
-		float vertexBufferArray[16] = {0};
-		_vertexBuffer = [_metalDevice newBufferWithBytes:vertexBufferArray
-							  length:sizeof(vertexBufferArray)
-							 options:MTLResourceCPUCacheModeWriteCombined];
-		if (!_vertexBuffer) {
-			NSLog(@"AVSVideoView_Metal: cannot create vertex buffer\n");
-		}
-	
 		NSLog(@"AVSVideoView-init: source compiled successfully\n");
 
 		self.autoresizingMask =
@@ -166,15 +143,14 @@
 	return [CAMetalLayer layer];
 }
 
-- (void)getVertexData:(struct avs_vidframe *)vf
-	buffer:(float *)buffer
+- (void)getVertexData:(float *)buffer
 {
 	CGSize frame = _viewFrame; //self.frame;
 	float dw = (float)frame.width;
 	float dh = (float)frame.height;
 	
-	float vw = vf->w;
-	float vh = vf->h;
+	float vw = _oldWidth;
+	float vh = _oldHeight;
 
 	float xscale = 1.0f;
 	float yscale = 1.0f;
@@ -190,13 +166,13 @@
 	BOOL fill = _shouldFill;
 
 	// 180 & 270 are double-flipped 0 & 90
-	if (vf->rotation == 180 || vf->rotation == 270) {
+	if (_oldRotation == 180 || _oldRotation == 270) {
 		xscale = -1.0f;
 		yscale = -1.0f;
 	}
 
 	// for 90 & 270 we should match width to height & vice versa
-	if (vf->rotation == 90 || vf->rotation == 270) {
+	if (_oldRotation == 90 || _oldRotation == 270) {
 		va = 1.0f / va;
 	}
 
@@ -212,7 +188,7 @@
 		xscale *= va / da;
 	}
 
-	switch (vf->rotation) {
+	switch (_oldRotation) {
 	case 0:
 	case 180: {
 		float values[16] = {
@@ -245,154 +221,113 @@
 
 - (BOOL)setupTexturesForFrame:(struct avs_vidframe *)frame
 {
-	BOOL needsUpdate = NO;
-	
-	if (!_vertexBuffer) {
-		warning("AVSVideoView_metal: setupTexturesFromFrame: no vertex buffer\n");
+	if (frame->w < 2 || frame->h < 2)
 		return NO;
+
+	// An encoded draw owns the current planes until its GPU work completes.
+	// Keep them immutable and allocate replacements only on overlap or resize.
+	if (!_yTexture || _textureReaders || frame->w != _oldWidth || frame->h != _oldHeight) {
+		MTLTextureDescriptor *desc = [MTLTextureDescriptor
+			texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+			width:frame->w height:frame->h mipmapped:NO];
+		desc.usage = MTLTextureUsageShaderRead;
+		id<MTLTexture> y = [_metalDevice newTextureWithDescriptor:desc];
+		desc.width = frame->w / 2;
+		desc.height = frame->h / 2;
+		id<MTLTexture> u = [_metalDevice newTextureWithDescriptor:desc];
+		id<MTLTexture> v = [_metalDevice newTextureWithDescriptor:desc];
+		if (!y || !u || !v)
+			return NO;
+		_yTexture = y;
+		_uTexture = u;
+		_vTexture = v;
+		_textureReaders = 0;
 	}
 
-	// Recompute the texture cropping and recreate vertexBuffer if necessary.
-	if (frame->rotation != _oldRotation
-	  || frame->w != _oldWidth
-	  || frame->h != _oldHeight
-	  || _forceRecalc) {
-		[self getVertexData:frame
-			     buffer:(float *)_vertexBuffer.contents];
-		_oldRotation = frame->rotation;
-		_oldWidth = frame->w;
-		_oldHeight = frame->h;
-		_forceRecalc = NO;
-		needsUpdate = YES;
-	}
-	
-	// Luma (y) texture.
-	if (!_lumaDescriptor || needsUpdate) {
-		_lumaDescriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
-										     width:frame->w
-										    height:frame->h
-										 mipmapped:NO];
-		_lumaDescriptor.usage = MTLTextureUsageShaderRead;
-		_yTexture = [_metalDevice newTextureWithDescriptor:_lumaDescriptor];
-	}
+	MTLRegion luma = MTLRegionMake2D(0, 0, frame->w, frame->h);
+	MTLRegion chroma = MTLRegionMake2D(0, 0, frame->w / 2, frame->h / 2);
+	[_yTexture replaceRegion:luma mipmapLevel:0 withBytes:frame->y bytesPerRow:frame->ys];
+	[_uTexture replaceRegion:chroma mipmapLevel:0 withBytes:frame->u bytesPerRow:frame->us];
+	[_vTexture replaceRegion:chroma mipmapLevel:0 withBytes:frame->v bytesPerRow:frame->vs];
+	_oldWidth = frame->w;
+	_oldHeight = frame->h;
+	_oldRotation = frame->rotation;
+	return YES;
+}
 
-	[_yTexture replaceRegion:MTLRegionMake2D(0, 0, frame->w, frame->h)
-		     mipmapLevel:0
-		       withBytes:frame->y
-		     bytesPerRow:frame->ys];
-
-	// Chroma (u,v) textures
-	if (!_chromaDescriptor || needsUpdate) {
-		_chromaWidth = frame->w / 2;
-		_chromaHeight = frame->h / 2;
-		_chromaDescriptor =
-			[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
-									   width:_chromaWidth
-									  height:_chromaHeight
-								       mipmapped:NO];
-		_chromaDescriptor.usage = MTLTextureUsageShaderRead;
-		_uTexture = [_metalDevice newTextureWithDescriptor:_chromaDescriptor];
-		_vTexture = [_metalDevice newTextureWithDescriptor:_chromaDescriptor];
-	}
-
-	// U
-	[_uTexture replaceRegion:MTLRegionMake2D(0, 0, _chromaWidth, _chromaHeight)
-		     mipmapLevel:0
-		       withBytes:frame->u
-		     bytesPerRow:frame->us];
-	
-	// V
-	[_vTexture replaceRegion:MTLRegionMake2D(0, 0, _chromaWidth, _chromaHeight)
-		     mipmapLevel:0
-		       withBytes:frame->v
-		     bytesPerRow:frame->vs];
-
-	return _yTexture != nil && _uTexture != nil &&  _vTexture != nil;
+// Called with _lock held.
+- (BOOL)canRender
+{
+	return _running && !_paused && _needsDisplay && _yTexture &&
+		_viewFrame.width > 0 && _viewFrame.height > 0;
 }
 
 - (void)render:(CADisplayLink*)displayLink
 {
 	[_lock lock];
-	if (!_running || _paused) {
-		[_lock unlock];
-		return;
-	}
-
-	if (_newFrame == 0 && !_forceRecalc) {
-		[_lock unlock];
-		return;
-	}
+	BOOL ready = [self canRender];
 	[_lock unlock];
-	
-	//__block dispatch_semaphore_t blockSem = _gpuSemaphore;
-
-	if (!_renderPassDescriptor || _viewFrame.width == 0 || _viewFrame.height == 0) {
-		//dispatch_semaphore_signal(blockSem);
+	if (!ready || !_pipelineState)
 		return;
-	}
 
-	id<CAMetalDrawable> currentDrawable = [_metalLayer nextDrawable];
-	if (!currentDrawable) {
-		//dispatch_semaphore_signal(blockSem);
+	// Acquiring a drawable can block. Leave uploads and dirty state alone
+	// until the encoder is ready, so a failed attempt is retried next tick.
+	id<CAMetalDrawable> drawable = [_metalLayer nextDrawable];
+	if (!drawable)
 		return;
-	}
-
 	id<MTLCommandBuffer> commandBuffer = [_commandQueue commandBuffer];
-
 	commandBuffer.label = @"AVSCommandBuffer";
-	[commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull) {
-			// GPU work has completed.
-			[_lock lock];
-			if (_newFrame > 0)
-				_newFrame--;
-			[_lock unlock];
-			//dispatch_semaphore_signal(blockSem);
-		}];
-	
-	_renderPassDescriptor.colorAttachments[0].texture = currentDrawable.texture;
-		
-	id<MTLRenderCommandEncoder> renderEncoder =
+	_renderPassDescriptor.colorAttachments[0].texture = drawable.texture;
+	id<MTLRenderCommandEncoder> encoder =
 		[commandBuffer renderCommandEncoderWithDescriptor:_renderPassDescriptor];
-	renderEncoder.label = @"AVSEncoder";
+	_renderPassDescriptor.colorAttachments[0].texture = nil;
+	if (!encoder)
+		return;
 
-	// Set context state.
-	//[renderEncoder pushDebugGroup:renderEncoderDebugGroup];
-	[renderEncoder setRenderPipelineState:_pipelineState];
-	[renderEncoder setVertexBuffer:_vertexBuffer offset:0 atIndex:0];
+	float vertices[16] = {};
+	[_lock lock];
+	if (![self canRender]) {
+		[_lock unlock];
+		[encoder endEncoding];
+		return;
+	}
+	id<MTLTexture> y = _yTexture, u = _uTexture, v = _vTexture;
+	[self getVertexData:vertices];
+	_textureReaders++;
+	_needsDisplay = NO;
+	[_lock unlock];
 
-	[renderEncoder setFragmentTexture:_yTexture atIndex:0];
-	[renderEncoder setFragmentTexture:_uTexture atIndex:1];
-	[renderEncoder setFragmentTexture:_vTexture atIndex:2];
+	[commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
+		[_lock lock];
+		// An old completion must never consume a newer upload or layout.
+		if (self->_yTexture == y) {
+			self->_textureReaders--;
+			if (buffer.status == MTLCommandBufferStatusError)
+				self->_needsDisplay = YES;
+		}
+		[_lock unlock];
+	}];
 
-	[renderEncoder drawPrimitives:MTLPrimitiveTypeTriangleStrip
-			  vertexStart:0
-			  vertexCount:4
-			instanceCount:1];
-		
-	//[renderEncoder popDebugGroup];
-	[renderEncoder endEncoding];
-
-	[commandBuffer presentDrawable:currentDrawable];
+	encoder.label = @"AVSEncoder";
+	[encoder setRenderPipelineState:_pipelineState];
+	[encoder setVertexBytes:vertices length:sizeof(vertices) atIndex:0];
+	[encoder setFragmentTexture:y atIndex:0];
+	[encoder setFragmentTexture:u atIndex:1];
+	[encoder setFragmentTexture:v atIndex:2];
+	[encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+	[encoder endEncoding];
+	[commandBuffer presentDrawable:drawable];
 	[commandBuffer commit];
 }
 
-
- - (BOOL)handleFrame:(struct avs_vidframe *)frame
+- (BOOL)handleFrame:(struct avs_vidframe *)frame
 {
-	//NSLog(@"handleFrame: frame=%dx%d\n", frame->w, frame->h);
 	@autoreleasepool {
-		// Wait until any pending GPU work is done
-		//_block dispatch_semaphore_t blockSem = _gpuSemaphore;		
-		//dispatch_semaphore_wait(blockSem, DISPATCH_TIME_FOREVER);
 		[_lock lock];
-		if ([self setupTexturesForFrame:frame]) {
-			_newFrame++;
-		} else {
-			//dispatch_semaphore_signal(blockSem);
-		}
+		if ([self setupTexturesForFrame:frame])
+			_needsDisplay = YES;
 		[_lock unlock];
 	}
-
 	return NO;
 }
 
@@ -402,6 +337,11 @@
 	info("AVSVideoView_metal: startRunning on view: %p\n", self);
 	
 	[_lock lock];
+	_needsDisplay = YES;
+	if (_running) {
+		[_lock unlock];
+		return;
+	}
 	_running = YES;
 	[_lock unlock];
 
@@ -412,7 +352,9 @@
 
 - (void)stopRunning
 {
+	[_lock lock];
 	_running = NO;
+	[_lock unlock];
 	[_displayLink invalidate];
 	_displayLink = nil;
 }
@@ -427,6 +369,8 @@
 - (void)applicationDidBecomeActive:(NSNotification *)notification;
 {
 	[_lock lock];
+	if (_paused)
+		_needsDisplay = YES;
 	_paused = NO;
 	[_lock unlock];
 }
@@ -452,7 +396,6 @@
 		[self stopRunning];
 	}
 
-	_forceRecalc = YES;
 }
 
 - (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)interfaceOrientation
@@ -463,25 +406,51 @@
 - (void) setShouldFill:(BOOL)fill
 {
 	[_lock lock];
-	_shouldFill = fill;
-	_forceRecalc = YES;
+	if (_shouldFill != fill) {
+		_shouldFill = fill;
+		_needsDisplay = YES;
+	}
 	[_lock unlock];
 }
 
-- (BOOL) shouldFill
+- (BOOL)shouldFill
 {
-	return _shouldFill;
+	[_lock lock];
+	BOOL fill = _shouldFill;
+	[_lock unlock];
+	return fill;
+}
+
+- (void)setFillRatio:(CGFloat)ratio
+{
+	[_lock lock];
+	if (_fillRatio != ratio) {
+		_fillRatio = ratio;
+		_needsDisplay = YES;
+	}
+	[_lock unlock];
+}
+
+- (CGFloat)fillRatio
+{
+	[_lock lock];
+	CGFloat ratio = _fillRatio;
+	[_lock unlock];
+	return ratio;
 }
 
 - (void)layoutSubviews
 {
-	[_lock lock];
 	CGFloat scale = [UIScreen mainScreen].scale;
-	_metalLayer.drawableSize = CGSizeMake(self.bounds.size.width * scale,
-					      self.bounds.size.height * scale);
-					  
-	_viewFrame = self.bounds.size;
-	_forceRecalc = YES;
+	CGSize size = self.bounds.size;
+	CGSize pixels = CGSizeMake(size.width * scale, size.height * scale);
+	[_lock lock];
+	if (!CGSizeEqualToSize(_viewFrame, size) ||
+	    !CGSizeEqualToSize(_metalLayer.drawableSize, pixels)) {
+		_metalLayer.drawableSize = pixels;
+		_viewFrame = size;
+		_needsDisplay = YES;
+	}
 	[_lock unlock];
 
 	info("layoutSubviews: bounds=%dx%d frame=%dx%d drawable=%dx%d scale=%f\n",
