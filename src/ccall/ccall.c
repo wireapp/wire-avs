@@ -1390,18 +1390,20 @@ int  ccall_request_video_streams(struct icall *icall,
 	char *str = NULL;
 	struct mbuf mb;
 	struct le *le = NULL;
-	struct mbuf *qb;
-	char *clients_str;
+	struct list requested = LIST_INIT;
+	struct mbuf *qb = NULL;
+	char *clients_str = NULL;
 	int err = 0;
 
 	if (!ccall)
 		return EINVAL;
 
-	if (!clientl || NULL == clientl->head)
+	/* An explicit empty list asks the SFT to stop forwarding video. */
+	if (!clientl)
 		return EINVAL;
 
 #if USE_VIDEO_REQUEST_LIMITER
-	bool found = true;
+	bool found = clientl->head && list_count(clientl) == list_count(&ccall->videol);
 	info("ccall(%p): video request limiter is on!\n", ccall);
 	for(le = clientl->head; found && le; le = le->next) {
 		struct icall_client *cli = le->data;
@@ -1425,9 +1427,17 @@ int  ccall_request_video_streams(struct icall *icall,
 		goto out;
 	}
 
-	list_flush(&ccall->videol);
-	str_dup(&msg->u.confstreams.mode, "list");
-	qb = mbuf_alloc(1024);
+	err = str_dup(&msg->u.confstreams.mode, "list");
+	if (err)
+		goto out;
+
+	if (clientl->head) {
+		qb = mbuf_alloc(1024);
+		if (!qb) {
+			err = ENOMEM;
+			goto out;
+		}
+	}
 	LIST_FOREACH(clientl, le) {
 		struct icall_client *cli = le->data;
 		struct userinfo *user;
@@ -1450,27 +1460,35 @@ int  ccall_request_video_streams(struct icall *icall,
 
 			vinfo = icall_client_alloc(cli->userid,
 						   cli->clientid);
+			if (!vinfo) {
+				err = ENOMEM;
+				goto out;
+			}
 			vinfo->quality = cli->quality;
 			vinfo->vstate = user->video_state;
 			mbuf_printf(qb, "%s.%s(q=%d) ",
 				    anon_id(userid_anon, cli->userid),
 				    anon_client(clientid_anon, cli->clientid),
 				    cli->quality);
-			list_append(&ccall->videol, &vinfo->le, vinfo);
+			list_append(&requested, &vinfo->le, vinfo);
 		}
 	}
 
-	qb->pos = 0;
-	mbuf_strdup(qb, &clients_str, qb->end);
-	mem_deref(qb);
+	if (qb) {
+		if (!requested.head) {
+			err = ENOENT;
+			goto out;
+		}
+		qb->pos = 0;
+		mbuf_strdup(qb, &clients_str, qb->end);
+	}
 
 	info("ccall(%p): request_video_streams mode: %u clients: %u matched: %u [%s]\n",
 	     ccall,
 	     mode,
 	     list_count(clientl),
 	     list_count(&msg->u.confstreams.streaml),
-         strlen(clients_str) != 0 ? clients_str : "");
-	mem_deref(clients_str);
+	     clients_str ? clients_str : "");
 
 	ccall->metrics.participants_video_req = MAX(ccall->metrics.participants_video_req,
 						    list_count(&msg->u.confstreams.streaml));
@@ -1497,7 +1515,17 @@ int  ccall_request_video_streams(struct icall *icall,
 		goto out;
 	}
 
+	/* Keep the last successfully sent selection on encode/send failure. */
+	list_flush(&ccall->videol);
+	while ((le = requested.head)) {
+		list_unlink(le);
+		list_append(&ccall->videol, le, le->data);
+	}
+
  out:
+	list_flush(&requested);
+	mem_deref(qb);
+	mem_deref(clients_str);
 	mem_deref(str);
 	mem_deref(msg);
 

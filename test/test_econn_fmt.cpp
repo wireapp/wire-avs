@@ -646,6 +646,22 @@ TEST(econn_fmt, econn_confkey)
 	mem_deref(dmsg);
 }
 
+TEST(econn_fmt, econn_confstreams_pause)
+{
+	struct econn_message *smsg = init_message(ECONN_CONF_STREAMS);
+	struct econn_message *dmsg = NULL;
+
+	ASSERT_TRUE(smsg != NULL);
+	ASSERT_EQ(str_dup(&smsg->u.confstreams.mode, "list"), 0);
+	encode_decode(smsg, &dmsg);
+	ASSERT_TRUE(dmsg != NULL);
+	ASSERT_STREQ("list", dmsg->u.confstreams.mode);
+	EXPECT_EQ(0u, list_count(&dmsg->u.confstreams.streaml));
+
+	mem_deref(smsg);
+	mem_deref(dmsg);
+}
+
 TEST(econn_fmt, econn_confstreams)
 {
 	struct econn_message *smsg = NULL;

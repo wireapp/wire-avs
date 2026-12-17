@@ -4542,12 +4542,18 @@ void wcall_i_request_video_streams(struct wcall *wcall,
 		uid = jzon_str(jcli, "userid");
 		cid = jzon_str(jcli, "clientid");
 		jzon_int(&quality, jcli, "quality");
-		if (uid && cid) {
+		if (str_isset(uid) && str_isset(cid)) {
 			cli = icall_client_alloc(uid, cid);
+			if (!cli)
+				goto out;
             cli->quality = quality;
 			list_append(&clientl, &cli->le, cli);
 		}
 	}
+
+	/* Only an explicitly empty JSON array may unsubscribe all streams. */
+	if (nclients && !clientl.head)
+		goto out;
 
 	ICALL_CALL(wcall->icall, request_video_streams,
 		&clientl, ICALL_STREAM_MODE_DEFAULT);
