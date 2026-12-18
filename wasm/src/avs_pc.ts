@@ -93,6 +93,8 @@ interface AudioRate {
   maxBitrate: number;  /* maxBitrate we set (bps), 0: none */
   riseSince: number;   /* a rise waits since then (ms), 0: none */
   riseTo: number;      /* lowest value wanted since (bps), 0: none */
+  dropSince: number;   /* a drop waits since then (ms), 0: none */
+  dropTo: number;      /* highest value wanted since (bps) */
   busy: boolean;       /* setParameters pending */
 }
 
@@ -1285,6 +1287,7 @@ function ccallAudioPtime(): number {
 }
 
 const AUDIO_RISE_HOLD_MS = 3000;
+const AUDIO_DROP_HOLD_MS = 2500;
 const AUDIO_OPUS_MIN_BPS = 6000;
 const AUDIO_RED_HDR_BYTES = 5; /* RED headers of a packet with one copy */
 const AUDIO_SRTP_UDP_BYTES = 18; /* SRTP auth tag 10 + UDP 8 */
@@ -1308,9 +1311,18 @@ function perPacketBps(bytes: number, frameMs: number): number {
  * share at the current frame length: the estimate less the headers, halved
  * with RED. At long frames that would need less than opus's 6 kbps, so the
  * share then holds only where the estimate leaves room for it; below, what
- * it gains is the lower minimum (6 kbps instead of 16). A drop goes through
- * at once, a rise after it has been wanted for 3 s, to the lowest value of
- * that time. Needs the estimate (availableOutgoingBitrate, not in Firefox);
+ * it gains is the lower minimum (6 kbps instead of 16).
+ *
+ * A drop goes through after it has been wanted for 2.5 s, to the highest
+ * value of that time: an audio-only sender's estimate drops for a second or
+ * two at every delay spike (Wi-Fi scans and power saving, without loss) and
+ * a drop at once cut opus to 6..13 kbps, where at 20 ms frames (Chrome 150
+ * doesn't lengthen them) and with CBR it switches to mediumband and
+ * narrowband. A real collapse keeps the estimate down, so its drop still
+ * goes through, ~2.5 s later. A rise goes through after it has been wanted
+ * for 3 s, to the lowest value of that time.
+ *
+ * Needs the estimate (availableOutgoingBitrate, not in Firefox);
  * off while sending video (which shares the estimate), with plain audio and
  * with adaptive RED off (pc_audio_adapt_max_bps).
  */
@@ -1330,6 +1342,7 @@ function adaptAudioBitrate(pc: PeerConnection, stats: any) {
     if (ar.maxBitrate)
       setAudioMaxBitrate(pc, sender, 0, pc.sending_video ? 'video' : 'off');
     ar.riseSince = 0;
+    ar.dropSince = 0;
     return;
   }
 
@@ -1392,9 +1405,20 @@ function adaptAudioBitrate(pc: PeerConnection, stats: any) {
 
   if (w < cur) {
     ar.riseSince = 0;
-    setAudioMaxBitrate(pc, sender, want, why);
+    if (!ar.dropSince) {
+      ar.dropSince = out.timestamp;
+      ar.dropTo = w;
+    }
+    else {
+      ar.dropTo = Math.max(ar.dropTo, w);
+    }
+    if (out.timestamp - ar.dropSince >= AUDIO_DROP_HOLD_MS) {
+      ar.dropSince = 0;
+      setAudioMaxBitrate(pc, sender, ar.dropTo, why);
+    }
   }
   else if (w > cur) {
+    ar.dropSince = 0;
     if (!ar.riseSince) {
       ar.riseSince = out.timestamp;
       ar.riseTo = w;
@@ -1410,6 +1434,7 @@ function adaptAudioBitrate(pc: PeerConnection, stats: any) {
   }
   else {
     ar.riseSince = 0;
+    ar.dropSince = 0;
   }
 }
 
@@ -1730,6 +1755,8 @@ function pc_New(self: number, convidPtr: number,
       maxBitrate: 0,
       riseSince: 0,
       riseTo: 0,
+      dropSince: 0,
+      dropTo: 0,
       busy: false
     }
   };
