@@ -30,13 +30,16 @@ fi
 
 cd emsdk
 
-if [ ! -e emscripten/$EMSDK_VER ]; then
-	echo "Cleaning and pulling"
-	git checkout -- .
-        git pull
+EMSDK_MANAGER_COMMIT=54308666727717d0d3fbd60cded1a2fc43d98bc7
 
-	echo "Installing EMSDK $EMSDK_VER"
-	./emsdk install $EMSDK_VER
+if [ "$(git rev-parse HEAD)" != "$EMSDK_MANAGER_COMMIT" ]; then
+  git fetch origin "$EMSDK_MANAGER_COMMIT" || return 1
+  git checkout --detach "$EMSDK_MANAGER_COMMIT" || return 1
+fi
+
+if [ ! -e emscripten/$EMSDK_VER ]; then
+  echo "Installing EMSDK $EMSDK_VER"
+  ./emsdk install $EMSDK_VER
 fi
 
 echo "Setting EMSDK $EMSDK_VER"
