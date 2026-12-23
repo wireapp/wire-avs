@@ -563,7 +563,21 @@ int wcall_request_video_streams(WUSER_HANDLE wuser,
 				int mode,
 				const char *json);
 
-int wcall_process_notifications(WUSER_HANDLE wuser, int processing);
+/* A legacy false/0 does not prove successful catch-up. Successful completion
+ * must be reported explicitly using COMPLETE; true/1 still means processing.
+ */
+#define WCALL_NOTIFICATIONS_NOT_PROCESSING 0
+#define WCALL_NOTIFICATIONS_PROCESSING     1
+#define WCALL_NOTIFICATIONS_COMPLETE       2
+
+/**
+ * Report notification synchronization progress using WCALL_NOTIFICATIONS_*.
+ * COMPLETE must be sent only after successful catch-up and after all received
+ * messages have been passed to AVS. NOT_PROCESSING resumes the legacy full
+ * incoming conference timeout and releases pending incoming events without
+ * treating catch-up as successful.
+ */
+int wcall_process_notifications(WUSER_HANDLE wuser, int state);
 
 /**
  * Record audio API

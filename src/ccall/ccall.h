@@ -134,6 +134,10 @@ struct ccall {
 	struct tmr tmr_call;
 	struct tmr tmr_send_check;
 	struct tmr tmr_ongoing;
+	uint64_t ongoing_deadline;
+	bool background;
+	bool notifications_pending;
+	bool notifications_complete;
 	struct tmr tmr_rotate_key;
 	struct tmr tmr_rotate_mls;
 	struct tmr tmr_ring;

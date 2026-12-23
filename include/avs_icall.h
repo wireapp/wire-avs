@@ -238,6 +238,8 @@ typedef void (icall_audio_level_h)(struct icall *icall, struct list *levell, voi
 typedef void (icall_req_new_epoch_h)(struct icall *icall, void *arg);
 
 
+typedef void (icall_process_notifications)(struct icall *icall, int state);
+
 struct icall {
 	icall_add_turnserver		*add_turnserver;
 	icall_add_sft			*add_sft;
@@ -286,6 +288,7 @@ struct icall {
 	icall_req_new_epoch_h		*req_new_epochh;
 
 	void				*arg;
+	icall_process_notifications *process_notifications;
 }__attribute__ ((aligned (8)));
 
 #define ICALL_CALL(icall, fn, ...) if(icall && (icall)->fn){icall->fn(icall, ##__VA_ARGS__);}
@@ -319,7 +322,8 @@ void icall_set_functions(struct icall *icall,
 			 icall_set_background           *set_background,
 			 icall_activate                 *activate,
 			 icall_set_duration             *set_duration,
-			 icall_restart                  *restart);
+			 icall_restart                  *restart,
+			 icall_process_notifications *process_notifications);
 
 void icall_set_callbacks(struct icall *icall,
 			 icall_send_h		*sendh,
